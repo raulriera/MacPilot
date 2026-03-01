@@ -59,6 +59,16 @@ IMPORTANT: After writing the report file, stop immediately. Do not verify, re-re
 
 # Commit any changes the agent made in the worktree
 if [ -n "$(git -C "$WORKTREE" status --porcelain 2>/dev/null)" ]; then
+  # Validate changes with the test suite before committing (required by CLAUDE.md)
+  if ! sh "$WORKTREE/test.sh" >> "$MACPILOT_LOGS/$AGENT_NAME.log" 2>&1; then
+    if [ -f "$WORKTREE/reports/improve-$TODAY.md" ]; then
+      cp "$WORKTREE/reports/improve-$TODAY.md" "$MACPILOT_DIR/reports/"
+    fi
+    cd "$MACPILOT_DIR"
+    notify "MacPilot: $AGENT_NAME" "Proposed changes failed tests — worktree preserved at $BRANCH" "high"
+    exit 1
+  fi
+
   git -C "$WORKTREE" add -A
   git -C "$WORKTREE" commit -m "improve: automated improvements ($TODAY)
 
