@@ -332,7 +332,9 @@ mark_seen() {
 #
 # mark_fetched NAME records what the last fetch_changed NAME found. Call it
 # only after the work is done, so a failed run gets the same body again. It
-# does nothing when that fetch was unchanged or failed.
+# does nothing when that fetch was unchanged or failed, or when another run of
+# the agent has fetched NAME since. Take the whole body before cutting it
+# (page="$(...)", then head): a body cut off on the way counts as failed.
 #
 # The record is the one Seen before keeps for NAME: the body's checksum, then
 # a checksum of the request, then the server's ETag and Last-Modified, written
@@ -340,11 +342,13 @@ mark_seen() {
 # with no body. One that does not sends the body again, and its checksum is
 # compared. When the URL or the options change, the old headers belong to
 # another page and are not sent. What a fetch found waits in the record
-# NAME@new until it is marked.
+# NAME@new.<process id> until that same script marks it; the next fetch of
+# NAME removes whatever was left waiting.
 #
 # A URL can be a secret (a private calendar address), so it is never printed,
 # logged or stored, and NAME (letters, digits, . _ -) identifies the fetch
-# instead. Redirects are followed. A request may take 30 seconds; pass
+# instead. The response headers can hold one too (a redirect), so they are
+# never written to a file. Redirects are followed. A request may take 30 seconds; pass
 # --max-time to change that. The options cannot include -o, -D, -i or -w.
 #
 # Usage: page="$(fetch_changed feed "$FEED_URL")" && status=0 || status=$?
@@ -362,15 +366,17 @@ fetch_changed() {
   shift 2
   case "$_name" in
     ""|*[!A-Za-z0-9._-]*)
-      echo "fetch_changed: bad name: '$_name' (use letters, digits, . _ -)" >&2
+      # Not printed: with the arguments swapped, it is the URL
+      echo "fetch_changed: bad name (use letters, digits, . _ -)" >&2
       return 1
       ;;
   esac
   _record="$(seen_file "$_name")"
-  _new="$(seen_file "$_name@new")"
-  _body="$(seen_file "$_name@body")"
-  _headers="$(seen_file "$_name@headers")"
-  rm -f "$_new" "$_body" "$_headers"
+  _new="$(seen_file "$_name@new.$$")"
+  _body="$(seen_file "$_name@body.$$")"
+  rm -f "$_record@"*
+  # curl writes no file for an empty body
+  : > "$_body"
 
   # Send back what the server gave for this same request last time
   _request="$(printf '%s\n' "$_url" "$@" | cksum)"
@@ -385,9 +391,11 @@ $(sed 1,2d "$_record")
 EOF
   fi
 
-  _status="$(curl -sfL --globoff --connect-timeout 10 --max-time 30 "$@" \
-    -D "$_headers" -o "$_body" -w '%{http_code}' --url "$_url" 2>/dev/null)" \
+  # Prints the response headers, then the status on a line of its own
+  _headers="$(curl -sfL --globoff --connect-timeout 10 --max-time 30 "$@" \
+    -D - -o "$_body" -w '\n%{http_code}' --url "$_url" 2>/dev/null)" \
     && _code=0 || _code=$?
+  _status="$(printf '%s\n' "$_headers" | tail -n 1)"
 
   _result=1
   case "$_code $_status" in
@@ -395,12 +403,10 @@ EOF
       if "$_conditional" && touch "$_record"; then _result=3; fi
       ;;
     "0 2"??)
-      # curl writes no file for an empty body
-      [ -e "$_body" ] || : > "$_body"
       # With redirects there are several header blocks; the last one counts
-      if mark_seen "$_name@new" < "$_body" && {
+      if mark_seen "$_name@new.$$" < "$_body" && {
         echo "$_request"
-        LC_ALL=C awk '
+        printf '%s\n' "$_headers" | LC_ALL=C awk '
           { sub(/\r$/, ""); name = tolower($0); sub(/:.*/, "", name) }
           /^HTTP\// { etag = modified = ""; next }
           name == "etag" || name == "last-modified" {
@@ -410,7 +416,7 @@ EOF
           END {
             if (etag != "") print "If-None-Match: " etag
             if (modified != "") print "If-Modified-Since: " modified
-          }' "$_headers"
+          }'
       } >> "$_new"; then
         if seen_before "$_name" < "$_body"; then
           # Same body, perhaps with new headers: nothing for the caller to do
@@ -421,16 +427,17 @@ EOF
       fi
       ;;
   esac
-  rm -f "$_body" "$_headers"
+  rm -f "$_body"
   if [ "$_result" -eq 1 ]; then
+    rm -f "$_new"
     echo "Could not fetch $_name (HTTP status $_status, curl exit $_code)" >&2
   fi
   return "$_result"
 }
 
 mark_fetched() {
-  [ -e "$(seen_file "$1@new")" ] || return 0
-  mv "$(seen_file "$1@new")" "$(seen_file "$1")"
+  [ -e "$(seen_file "$1@new.$$")" ] || return 0
+  mv "$(seen_file "$1@new.$$")" "$(seen_file "$1")"
 }
 
 # --- With timeout ---

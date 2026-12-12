@@ -1106,7 +1106,7 @@ printf '%s\n' "$@" > "$srv/argv"
 while [ $# -gt 0 ]; do
   case "$1" in
     -o) out="$2"; shift ;;
-    -D) headers="$2"; shift ;;
+    -D) headers="${2#-}"; shift ;;
     -H) case "$2" in
           "If-None-Match: "*)     match="${2#*: }" ;;
           "If-Modified-Since: "*) since="${2#*: }" ;;
@@ -1125,12 +1125,13 @@ modified="$(cat "$srv/modified" 2>/dev/null)"
 status=200
 [ -n "$match$since" ] && [ "$match" = "$etag" ] && [ "$since" = "$modified" ] && status=304
 {
-  printf 'HTTP/1.1 302 Found\r\nETag: "redirect"\r\nLocation: /page\r\n\r\n'
+  printf 'HTTP/1.1 302 Found\r\nETag: "redirect"\r\nLocation: /s3cr3t/page\r\n\r\n'
   printf 'HTTP/2 %s\r\n' "$status"
   [ -z "$etag" ] || printf 'etag: %s\r\n' "$etag"
   [ -z "$modified" ] || printf 'Last-Modified: %s\r\n' "$modified"
   printf '\r\n'
-} > "$headers"
+} > "${headers:-/dev/stdout}"
+grep -rl s3cr3t "$srv/../state" >> "$srv/leaks"
 [ "$status" = 304 ] || [ ! -s "$srv/body" ] || cat "$srv/body" > "$out"
 printf '%s' "$status"
 FAKE
@@ -1139,20 +1140,33 @@ chmod +x "$rt/netbin/curl"
 cat > "$rt/agents/poller.sh" <<'POLLER'
 #!/bin/sh
 . "$(dirname "$0")/../lib/macpilot.sh"
-case "$1" in
-  mark) mark_fetched "${2:-feed}" ;;
-  bare) shift; fetch_changed "$@" ;;
-  *)    page="$(fetch_changed "$@")" && status=0 || status=$?
-        echo "$status:$page" ;;
+mode="$1"; shift
+case "$mode" in
+  bare)   fetch_changed "$@" ;;
+  # The reader goes away before the whole page was handed over
+  cut)    fetch_changed "$@" | true; mark_fetched "$1" ;;
+  # Another run of this agent fetches a newer page before this one is done
+  overlap)
+    fetch_changed "$@" >/dev/null
+    echo newer > "$SRV/body"
+    sh "$0" look "$@" >/dev/null
+    mark_fetched "$1" ;;
+  *)
+    page="$(fetch_changed "$@")" && status=0 || status=$?
+    [ "$mode" = look ] || mark_fetched "$1"
+    echo "$status:$page" ;;
 esac
 POLLER
 secret_url="https://calendar.example.com/private-s3cr3t/basic.ics"
 poller() {
-  env -i HOME="$sbhome" MACPILOT_NOTIFY=false ${poller_label:+MACPILOT_AGENT_NAME="$poller_label"} \
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false SRV="$srv" ${poller_label:+MACPILOT_AGENT_NAME="$poller_label"} \
     PATH="$rt/netbin:$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
     sh "$rt/agents/poller.sh" "$@" 2>>"$rt/logs/poller.err"
 }
-poll() { poller feed "$secret_url" "$@"; }
+# poll only fetches; handle also marks what it fetched, as a finished run does
+poll() { poller look feed "$secret_url" "$@"; }
+handle() { poller handle feed "$secret_url" "$@" >/dev/null; }
+leaks() { grep -rl s3cr3t "$rt/logs" "$rt/state"; cat "$srv/leaks"; }
 sent() { grep -c "^$1" "$srv/argv"; }
 new_server() { rm -rf "$srv"/*; reset_runs; printf 'one\n' > "$srv/body"; }
 
@@ -1164,18 +1178,19 @@ assert_eq "fetch: nothing to send back the first time" "0" "$(sent If-)"
 assert_eq "fetch: has a time limit" "1" "$(sent --max-time)"
 assert_eq "fetch: not marked, so still new" "0:one" "$(poll)"
 assert_eq "fetch: not marked, no validator sent" "0" "$(sent If-)"
-poller mark
+handle
 assert_eq "fetch: marked, unchanged" "3:" "$(poll)"
 assert_eq "fetch: the ETag is sent back, not the redirect's" "1" "$(sent 'If-None-Match: "v1"$')"
 printf 'two\n' > "$srv/body"; echo '"v2"' > "$srv/etag"
 assert_eq "fetch: a changed page is new" "0:two" "$(poll)"
 poll >/dev/null
 assert_eq "fetch: not marked, the old validator is kept" "1" "$(sent 'If-None-Match: "v1"$')"
-assert_eq "fetch: kept per name" "0:two" "$(poller other "$secret_url")"
+handle
+assert_eq "fetch: the changed page marked" "3:" "$(poll)"
+assert_eq "fetch: kept per name" "0:two" "$(poller look other "$secret_url")"
 poller_label=another
 assert_eq "fetch: kept per agent" "0:two" "$(poll)"
 poller_label=""
-poll >/dev/null; poller mark
 
 # An error is neither new nor unchanged, and forgets nothing
 for fail in 500 404 000; do
@@ -1184,26 +1199,29 @@ for fail in 500 404 000; do
   poller bare feed "$secret_url" >/dev/null
   assert_eq "fetch: status $fail is a failure under set -e" "1" "$?"
 done
-poller mark
+handle
 rm -f "$srv/fail"
 assert_eq "fetch: still unchanged after an error" "3:" "$(poll)"
 assert_ok "fetch: the failure names the fetch" grep -q 'Could not fetch feed (HTTP status 500' "$rt/logs/poller.err"
 printf 'three\n' > "$srv/body"; echo '"v3"' > "$srv/etag"
 poll >/dev/null
-echo 500 > "$srv/fail"; poll >/dev/null; poller mark; rm -f "$srv/fail"
+echo 500 > "$srv/fail"; handle; rm -f "$srv/fail"
 assert_eq "fetch: marking after a failure does not skip a page never handled" "0:three" "$(poll)"
-poller mark
+handle
 
 # Another address or other options: the old validators do not apply
-assert_eq "fetch: another address, same body: unchanged" "3:" "$(poller feed https://example.com/b)"
+assert_eq "fetch: another address, same body: unchanged" "3:" "$(poller look feed https://example.com/b)"
 assert_eq "fetch: another address: no validator sent" "0" "$(sent If-)"
 assert_eq "fetch: options reach curl" "1" "$(poll -A MacPilot >/dev/null; sent MacPilot)"
-assert_eq "fetch: a bad name is a failure" "1:" "$(poller ../feed "$secret_url")"
+assert_eq "fetch: a bad name is a failure" "1:" "$(poller look ../feed "$secret_url")"
+assert_eq "fetch: name and address swapped is a failure" "1:" "$(poller look "$secret_url" feed)"
+
+assert_eq "fetch: no log or state file holds an address, even during a fetch or after an error" "" "$(leaks)"
 
 # Last-Modified only
 new_server
 echo 'Sat, 12 Dec 2026 10:00:00 GMT' > "$srv/modified"
-poll >/dev/null; poller mark
+handle
 assert_eq "fetch: Last-Modified, unchanged" "3:" "$(poll)"
 assert_eq "fetch: Last-Modified is sent back" "1" "$(sent 'If-Modified-Since: Sat, 12 Dec 2026 10:00:00 GMT$')"
 
@@ -1211,14 +1229,24 @@ assert_eq "fetch: Last-Modified is sent back" "1" "$(sent 'If-Modified-Since: Sa
 new_server
 assert_eq "fetch: no validators, new" "0:one" "$(poll)"
 assert_eq "fetch: no validators, not marked, still new" "0:one" "$(poll)"
-poller mark
+handle
 assert_eq "fetch: no validators, unchanged" "3:" "$(poll)"
 printf 'two\n' > "$srv/body"
 assert_eq "fetch: no validators, changed" "0:two" "$(poll)"
 : > "$srv/body"
 assert_eq "fetch: an empty page is new, not a failure" "0:" "$(poll)"
 
-assert_eq "fetch: no log or state file holds the address" "" "$(grep -rl 's3cr3t' "$rt/logs" "$rt/state")"
+
+# Only the page this run was given in full can be marked
+new_server
+poller overlap feed "$secret_url"
+assert_eq "fetch: a run does not mark a page another run fetched" "0:newer" "$(poll)"
+new_server
+head -c 500000 /dev/zero | tr '\0' 'x' > "$srv/body"
+poller cut feed "$secret_url"
+assert_eq "fetch: a page cut off on the way is not marked" "0" "$(poll | head -c 1)"
+
+assert_eq "fetch: still no address in a log or state file" "" "$(leaks)"
 assert_eq "fetch: no page left behind" "" "$(ls "$rt/state" | grep '@body\|@headers')"
 
 # triage-github: the model sees the issues only when they changed
@@ -1226,12 +1254,20 @@ cp "$MACPILOT_DIR/examples/triage-github.sh" "$rt/examples/"
 cat > "$rt/bin/gh" <<FAKE
 #!/bin/sh
 case "\$1" in
-  auth)  exit 0 ;;
+  auth)  [ ! -e "$srv/signed-out" ] ;;
   issue) [ ! -e "$srv/fail" ] && cat "$srv/issues" ;;
 esac
 FAKE
-chmod +x "$rt/bin/gh"
-triage() { run_example triage-github.sh GITHUB_REPO=owner/repo "$@"; }
+# A fake model that counts its calls and, unless told not to, writes the report
+cat > "$rt/bin/triager" <<FAKE
+#!/bin/sh
+echo call >> "$rt/reports/speaker-calls"
+report="\$(sed -n 's/^Report path: //p')"
+[ "\$SAY" = "no report" ] || echo "triaged" > "\$report"
+echo "\${SAY:-done}"
+FAKE
+chmod +x "$rt/bin/gh" "$rt/bin/triager"
+triage() { run_example triage-github.sh MACPILOT_RUNNER=triager MACPILOT_PING_CAP=99 GITHUB_REPO=owner/repo "$@"; }
 new_server
 echo '[{"number":1,"title":"Crash"}]' > "$srv/issues"
 assert_fail "triage: a failed run fails" triage MACPILOT_RUNNER=false
@@ -1239,13 +1275,27 @@ assert_ok "triage: tried again after a failed run" triage
 assert_eq "triage: tried again, the model is called" "1" "$(calls)"
 triage
 assert_eq "triage: same issues, no second call" "1" "$(calls)"
+triage MACPILOT_AGENT_NAME=triage-other
+assert_eq "triage: each label has its own report" "2" "$(ls "$rt/reports" | grep -c '\.md$')"
+assert_eq "triage: each label calls the model for itself" "2" "$(calls)"
+rm -f "$rt/reports/speaker-calls"; echo call > "$rt/reports/speaker-calls"
 echo '[{"number":2,"title":"Slow"},{"number":1,"title":"Crash"}]' > "$srv/issues"
 triage
 assert_eq "triage: a new issue calls the model again" "2" "$(calls)"
+
+# An answer without a report, even with one from earlier in the day, is not done
+echo '[{"number":3,"title":"Leak"}]' > "$srv/issues"
+sleep 1
+assert_fail "triage: no report written is a failure" triage SAY="no report"
+triage
+assert_eq "triage: tried again after a run that wrote no report" "4" "$(calls)"
+rm -f "$rt/reports/speaker-calls"; printf 'call\ncall\n' > "$rt/reports/speaker-calls"
 rm -f "$rt/out/curl"; touch "$srv/fail"
 assert_fail "triage: a failed fetch fails" triage
 assert_fail "triage: a failed fetch is not remembered as seen" triage
 assert_eq "triage: failed fetches notify once and call no model" "1 2" "$(curl_calls) $(calls)"
+touch "$srv/signed-out"; triage; rm -f "$srv/signed-out"; triage
+assert_eq "triage: each problem notifies once a day, also when they alternate" "2" "$(curl_calls)"
 rm -f "$srv/fail" "$rt/out/curl"; echo '[]' > "$srv/issues"
 triage; triage
 assert_eq "triage: no open issues is said once, with no model" "1 2" "$(curl_calls) $(calls)"

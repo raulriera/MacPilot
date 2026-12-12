@@ -55,7 +55,7 @@ An agent is a script, a skill, and a schedule line.
 
 ```sh
 run_agent "Issues file: $issues_file
-Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
+Report path: $report_file" \
   --skill triage-github \
   --max-turns 10 \
   --sandbox default \
