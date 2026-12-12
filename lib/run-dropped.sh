@@ -50,12 +50,13 @@
 #     and is the longest a held-back request stays good. Up to 2 minutes in
 #     the future is allowed, for clocks that disagree.
 #   - fewer than DROP_CAP were accepted today
-#   - its signature was not used before (state/drop-used-<signature>, deleted
-#     by log rotation, which keeps files for at least a day unless it is set
-#     to 0 days: by then the time rule refuses the file anyway)
+#   - its signature was not used before (state/drop-used-<signature>). Log
+#     rotation keeps the record for a day or more, longer than any DROP_WINDOW.
+#   - its text could be filed for the agent
 #
 # Every file is removed once handled. A rejected one moves to
-# done/<time>-<name>.rejected, unread, so a wrong DROP_FOLDER destroys nothing;
+# done/<time>-<name>.rejected, unread, where log rotation keeps it as long as a
+# log, so a wrong DROP_FOLDER destroys nothing at once;
 # its reason and a cleaned-up name are logged, never its content, and at most
 # one notification a day mentions rejections. Hidden files, which include
 # iCloud's placeholders, are ignored. While STOP exists nothing is touched.
@@ -63,11 +64,14 @@
 # The agent is started with start_agent. If that is refused or the agent is
 # already running, the request waits for it (see Requests).
 #
-# Required: DROP_FOLDER — the folder to read. Use a folder for this only.
+# Required: DROP_FOLDER — the folder to read, the same one as on the watch
+#           line. Use a folder for this only. It cannot be a link or be reached
+#           through one: whoever can write to iCloud Drive could replace the
+#           folder with a link to another, and have its files moved away.
 # Required: DROP_SECRET — 64 hex characters, in config/.env, never in
 #           config/schedule. Without a good one nothing in the folder is read.
 # Optional: DROP_ALLOW    — labels a file may start, separated by spaces (default: none)
-# Optional: DROP_WINDOW   — seconds a signature stays good, at most 86400 (default: 900)
+# Optional: DROP_WINDOW   — seconds a signature stays good, at most 43200 (default: 900)
 # Optional: DROP_CAP      — files accepted a day (default: 10)
 # Optional: DROP_MAX_BYTES — largest file accepted (default: 4096)
 
@@ -125,7 +129,7 @@ is_within() {
   done
 }
 
-# accept FILE — succeeds with $label and $body set, or fails with $reason
+# accept FILE — files the text and sets $label, or fails with $reason
 accept() {
   name="${1##*/}"
   signature="${name%.txt}"
@@ -183,8 +187,11 @@ accept() {
   reason="this signature was used before"
   ( set -C; : > "$MACPILOT_STATE/drop-used-$signature" ) 2>/dev/null || return 1
 
-  reason="could not count it in state/"
-  daily_add drops
+  reason="it could not be counted in state/"
+  daily_add drops || return 1
+
+  reason="its text could not be filed in requests/"
+  [ -z "$body" ] || printf '%s\n' "$body" | send_request "$label" 2>/dev/null
 }
 
 # reject FILE — fails when the file cannot be moved out of the folder
@@ -192,7 +199,10 @@ reject() {
   name="$(printf '%s' "${1##*/}" | tr -c 'A-Za-z0-9._-' '_' | head -c 80)"
   log "Rejected $name: $reason"
   notify_daily drop-rejected "MacPilot: $AGENT_NAME" "Rejected a file in the drop folder: $reason. Any others today are only in the log."
-  with_timeout 60 mv "$1" "$MACPILOT_DONE/$(date +%Y%m%d-%H%M%S)-$$-$handled-$name.rejected" 2>/dev/null
+  kept="$MACPILOT_DONE/$(date +%Y%m%d-%H%M%S)-$$-$handled-$name.rejected"
+  with_timeout 60 mv "$1" "$kept" 2>/dev/null || return 1
+  # Log rotation goes by date: count from today, however old the file is
+  find "$kept" -exec touch -h {} + 2>/dev/null || true
 }
 
 # --- Check the setup ---
@@ -202,7 +212,7 @@ is_hex64 "$DROP_SECRET" || setup_error "DROP_SECRET in config/.env must be 64 lo
 for number in "$window" "$drop_cap" "$max_bytes"; do
   case "$number" in ""|*[!0-9]*) setup_error "DROP_WINDOW, DROP_CAP and DROP_MAX_BYTES must be whole numbers" ;; esac
 done
-[ "$window" -le 86400 ] || setup_error "DROP_WINDOW can be at most 86400 seconds"
+[ "$window" -le 43200 ] || setup_error "DROP_WINDOW can be at most 43200 seconds"
 
 [ -n "${DROP_FOLDER:-}" ] || setup_error "DROP_FOLDER is not set"
 [ -d "$DROP_FOLDER" ] || setup_error "DROP_FOLDER is not a folder"
@@ -211,6 +221,7 @@ ls "$DROP_FOLDER" >/dev/null 2>&1 || setup_error "macOS does not let this job re
 # Everything in the folder gets moved out of it, so it must not be MacPilot's
 # own folder, one inside it (approved/, say) or one around it (the home folder)
 folder="$(cd "$DROP_FOLDER" && pwd -P)"
+[ "$(cd "$DROP_FOLDER" && pwd)" = "$folder" ] || setup_error "DROP_FOLDER must be the folder itself, not a link or a path through one"
 here="$(cd "$MACPILOT_DIR" && pwd -P)"
 if is_within "$folder" "$here" || is_within "$here" "$folder"; then
   setup_error "DROP_FOLDER must be outside the MacPilot folder, and must not contain it"
@@ -236,8 +247,7 @@ while [ "$progress" = true ]; do
     fi
 
     log "Accepted a request for $label"
-    if [ -n "$body" ]; then printf '%s\n' "$body" | send_request "$label"; fi
-    if rm -f "$file"; then progress=true; fi
+    if rm -f "$file" 2>/dev/null; then progress=true; else log "Could not move it out of the drop folder"; fi
     start_agent "$label" ||
       notify_daily drop-start "MacPilot: $AGENT_NAME" "Could not start $label. See logs/$AGENT_NAME.log." "high"
   done

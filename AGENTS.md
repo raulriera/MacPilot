@@ -87,7 +87,7 @@ All in `lib/macpilot.sh`:
 
 - **`STOP` file** — every agent exits before doing anything while it exists.
 - **Clean environment** — the runner starts under `env -i` (`HOME`, `PATH`, `USER`, `TMPDIR`, `LANG`). A variable the runner itself needs is named in `MACPILOT_RUNNER_ENV`.
-- **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It does not filter the network. A missing profile is an error.
+- **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It also denies making symlinks in `reports/` and `tmp/`, because shell code reads and writes there unsandboxed. It does not filter the network. A missing profile is an error.
 - **Quiet result** — an empty result, or one starting with `MACPILOT_OK`, sends no notification.
 - **Ping cap** — at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents.
 
@@ -129,7 +129,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 
 | Variable | Default | Limit |
 |---|---|---|
-| `DROP_WINDOW` | 900 | Seconds a signed file stays good (at most 86400) |
+| `DROP_WINDOW` | 900 | Seconds a signed file stays good (at most 43200) |
 | `DROP_CAP` | 10 | Files accepted a day |
 | `DROP_MAX_BYTES` | 4096 | Largest file |
 | `MACPILOT_START_CAP` | 10 | Starts of one job a day, by any agent |

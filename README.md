@@ -121,6 +121,7 @@ The Mac and the iPhone share one random secret, which signs every file. In the M
 ```sh
 openssl rand -hex 32 | tr -d '\n' > ~/Downloads/macpilot-key.txt
 { printf '\nDROP_SECRET='; cat ~/Downloads/macpilot-key.txt; printf '\nDROP_ALLOW=ask\n'; } >> config/.env
+echo 'DROP_FOLDER=~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot' >> config/.env
 ```
 
 AirDrop `macpilot-key.txt` to your iPhone and save it in the Files app under **On My iPhone**, in a new folder called `MacPilot`. Then delete the copy on the Mac:
@@ -133,10 +134,10 @@ rm ~/Downloads/macpilot-key.txt
 
 ### 2. Make the folder and the schedule lines
 
-Make an empty folder called `MacPilot` in iCloud Drive and use it for nothing else: whatever does not belong is moved out of it, to `done/` in the MacPilot directory. Check that `config/schedule` has these two lines, then run `./install.sh`:
+Make an empty folder called `MacPilot` at the top of iCloud Drive and use it for nothing else: whatever does not belong is moved out of it, to `done/` in the MacPilot directory. Check that `config/schedule` has these two lines, then run `./install.sh`:
 
 ```
-drop | lib/run-dropped.sh | watch ~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot | DROP_FOLDER=~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot
+drop | lib/run-dropped.sh | watch ~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot
 ask  | examples/ask.sh    | hourly :20,:50
 ```
 
@@ -179,7 +180,7 @@ Then put your own values back. When a real file is refused, `logs/drop.log` says
 ### What nobody has verified yet
 
 - **Whether macOS lets the job read iCloud Drive.** A launchd job may be refused access to `~/Library/Mobile Documents`, with or without a prompt. If it is, files stay in the folder and you get one notification a day saying macOS does not let the job read it (or nothing happens at all, if launchd may not watch the folder either). Allow it if macOS asks. The other known way is Full Disk Access for `/bin/sh` in System Settings › Privacy & Security, but think twice: it would apply to every script launchd runs with that shell, possibly including the models MacPilot starts.
-- **Whether the watch always fires.** Apple warns that launchd can miss changes to a folder. A missed file is handled at the next change, but is too old after 15 minutes. Run `lib/run-dropped.sh` by hand to look now, or put the job on a schedule such as `hourly :00,:15,:30,:45` instead of `watch`.
+- **Whether the watch always fires.** Apple warns that launchd can miss changes to a folder. A missed file is handled at the next change, but is too old after 15 minutes. Run `lib/run-dropped.sh` by hand to look now (it then logs to `logs/run-dropped.log`), or put the job on a schedule such as `hourly :00,:15,:30,:45` instead of `watch`.
 - **The Shortcut on a real iPhone.** The steps come from the documented actions and the names may differ a little on your iOS version. If Get File cannot read On My iPhone on yours, do not paste the secret into the Shortcut instead.
 
 ### What this does and does not protect against

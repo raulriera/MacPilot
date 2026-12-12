@@ -67,6 +67,11 @@ fi
 # it stays a plain shell variable: no command an agent runs inherits it, and
 # MACPILOT_RUNNER_ENV cannot pass it to a model.
 
+_secret="${DROP_SECRET:-}"
+unset DROP_SECRET
+DROP_SECRET="$_secret"
+unset _secret
+
 if [ -f "$MACPILOT_ENV" ]; then
   env_perms="$(stat -f '%Lp' "$MACPILOT_ENV" 2>/dev/null || stat -c '%a' "$MACPILOT_ENV" 2>/dev/null)"
   case "$env_perms" in
@@ -90,16 +95,13 @@ if [ -f "$MACPILOT_ENV" ]; then
       "~/"*) value="$HOME/${value#"~/"}" ;;
       "~")   value="$HOME" ;;
     esac
-    if ! printenv "$key" >/dev/null 2>&1; then
+    if [ "$key" = DROP_SECRET ]; then
+      DROP_SECRET="${DROP_SECRET:-$value}"
+    elif ! printenv "$key" >/dev/null 2>&1; then
       export "$key=$value"
     fi
   done < "$MACPILOT_ENV"
 fi
-
-_secret="${DROP_SECRET:-}"
-unset DROP_SECRET
-DROP_SECRET="$_secret"
-unset _secret
 
 # --- PATH for launchd ---
 # launchd jobs inherit a minimal PATH that usually lacks Homebrew, Xcode tools
@@ -336,7 +338,8 @@ take_request() {
 # Usage: is_scheduled LABEL
 
 is_scheduled() {
-  for _label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>> "$MACPILOT_LOGS/$AGENT_NAME.log"); do
+  _labels="$("$MACPILOT_DIR/lib/schedule.sh" labels 2>> "$MACPILOT_LOGS/$AGENT_NAME.log")" || return 1
+  for _label in $_labels; do
     [ "$_label" != "$1" ] || return 0
   done
   return 1
