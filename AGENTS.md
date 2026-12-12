@@ -34,6 +34,7 @@ lib/schedule.sh      Turns config/schedule into launchd plists
 lib/rotate-logs.sh   Deletes logs, reports, state and finished proposals older than 30 days
 lib/run-approved.sh  Runs the proposals the user moved to approved/
 lib/run-dropped.sh   Starts agents from signed files in the drop folder
+bin/macpilot         The user's command: status, run, logs, inbox, stop, new, doctor, help
 config/schedule      Every scheduled job, one line each (untracked; .example is the template)
 config/sandbox/      sandbox-exec profiles for the model process
 config/.env          Secrets and defaults (untracked; .example is the template)
@@ -148,9 +149,13 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | `DROP_MAX_BYTES` | 4096 | Largest file |
 | `MACPILOT_START_CAP` | 10 | Starts of one job a day, by any agent |
 
+## The macpilot command
+
+`bin/macpilot` is for the user at a terminal, not for agents: never call it from an agent's script. It only wraps what exists (`lib/schedule.sh`, the queue folders, `STOP`, `docs/`), so a new feature gets a subcommand only when the user would otherwise have to remember a path. Its list of commands is the comment at the top of the file, which `macpilot help` prints, and its banner is read from `README.md`. It is the one program that runs while `STOP` exists (see Kill switch in `lib/macpilot.sh`); never give an agent that exception. `approve` must keep refusing to run without a terminal.
+
 ## Adding an agent
 
-1. Write `agents/<name>.sh` (the user's) or `examples/<name>.sh` (ships). Document its variables at the top, between the shebang and the library line, each marked `Required` or `Optional` with its default. Prefer optional with a default (`${VAR:-default}`); guard with `exit 1` only on what it cannot work without.
+1. Write `agents/<name>.sh` (the user's; `bin/macpilot new <name>` creates it and its skill from a template) or `examples/<name>.sh` (ships). Document its variables at the top, between the shebang and the library line, each marked `Required` or `Optional` with its default. Prefer optional with a default (`${VAR:-default}`); guard with `exit 1` only on what it cannot work without.
 2. Write `skills/<name>/SKILL.md` next to it.
 3. Do the fetching and file handling in shell and pass `--sandbox default`. If the model seems to need more access than the sandbox gives, move that work into shell instead.
 4. Add a line to `config/schedule` (and to `config/schedule.example` if it ships), then run `./install.sh`.
@@ -187,6 +192,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | `start_agent` | 16 |
 | `fetch_changed`, `triage-github` | 17 |
 | `watch`, `lib/run-dropped.sh`, requests, `ask` | 18 |
+| `bin/macpilot`, `schedule.sh jobs` and `run` | 19 |
 
 ## Releases
 

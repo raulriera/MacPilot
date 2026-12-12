@@ -46,8 +46,15 @@ AGENT_NAME="${MACPILOT_AGENT_NAME:-$(basename "$0" .sh)}"
 # exits here, before it loads secrets, fetches data or calls a model. Create
 # it with `touch STOP`, remove it to resume. The exit code is 0 so launchd
 # does not record a failure, and each skipped run leaves a line in the log.
+#
+# The one exception is bin/macpilot, the command the user steers MacPilot
+# with: it has to work while STOP exists, since it is how STOP is removed. It
+# says so by setting MACPILOT_COMMAND to its own process id before loading
+# this file. No schedule line or config/.env entry can do that for a job,
+# because a job cannot know its process id in advance, and a job the command
+# starts has another id, so it stops like any other.
 
-if [ -e "$MACPILOT_DIR/STOP" ]; then
+if [ -e "$MACPILOT_DIR/STOP" ] && [ "${MACPILOT_COMMAND:-}" != "$$" ]; then
   echo "[$(date '+%Y-%m-%d %H:%M:%S')] STOP file present. Not running." >> "$MACPILOT_LOGS/$AGENT_NAME.log"
   echo "STOP file present ($MACPILOT_DIR/STOP). $AGENT_NAME not running." >&2
   exit 0

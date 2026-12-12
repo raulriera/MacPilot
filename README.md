@@ -254,10 +254,32 @@ Open Claude Code in the MacPilot directory and describe what you want:
 
 Any coding agent can read the conventions in `AGENTS.md` (`CLAUDE.md` links to it) and will create the script and its `SKILL.md` in `agents/`, add its schedule line, and wire everything up. Run `./install.sh` to activate it.
 
+## The macpilot command
+
+One command shows what MacPilot is doing and steers it, so you do not have to remember where things live:
+
+```sh
+bin/macpilot                 # every job, its last run, and what is waiting for you
+bin/macpilot run LABEL       # run a job now, with its schedule line's variables
+bin/macpilot logs LABEL      # the end of its log
+bin/macpilot inbox           # proposals waiting; then show, approve or reject NAME
+bin/macpilot stop            # hold every agent; resume lets them run again
+bin/macpilot new NAME        # start your own agent: script, skill and schedule line
+bin/macpilot doctor          # check the setup and say what to fix
+bin/macpilot help TOPIC      # a page from docs/, such as polling or drop-folder
+```
+
+To type just `macpilot`, link it into a folder on your PATH: `ln -s "$PWD/bin/macpilot" ~/.local/bin/macpilot`.
+
+`approve` only works when you run it in a terminal, so nothing scheduled can approve a proposal through it. `reject` keeps the file in `done/`, unrun, until log rotation.
+
 ## Running manually
 
 ```sh
-# Run with .env defaults
+# A job from your schedule, with its line's variables
+bin/macpilot run LABEL
+
+# A script directly, with .env defaults
 ./examples/example.sh
 
 # Override per-run
@@ -276,6 +298,7 @@ MacPilot runs on a dedicated Mac with auto-login and no one at the screen. Set `
 docs/                   One page and one diagram per feature
 examples/               Example agents and their prompts (skills/<name>/SKILL.md)
 agents/                 Your own agents and prompts, same shape (gitignored)
+bin/macpilot            The command: status, run, inbox, new, doctor, help
 lib/
 ├── macpilot.sh         Shared library (load env, pick runner, run, parse, log, notify)
 ├── schedule.sh         Turns config/schedule into launchd plists

@@ -39,6 +39,7 @@ for script in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/examples/*.sh; do
   [ -f "$script" ] && chmod +x "$script"
 done
 chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh "$MACPILOT_DIR"/lib/run-approved.sh "$MACPILOT_DIR"/lib/run-dropped.sh
+[ ! -f "$MACPILOT_DIR/bin/macpilot" ] || chmod +x "$MACPILOT_DIR/bin/macpilot"
 
 # The approval queue: proposals wait in inbox/, run from approved/, end in done/
 mkdir -p "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
