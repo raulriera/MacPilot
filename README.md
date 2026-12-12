@@ -95,6 +95,7 @@ config/schedule   Every scheduled job — one line per project/schedule
 lib/macpilot.sh   Shared library (load env, pick runner, run, parse, log, notify)
 lib/schedule.sh   Turns config/schedule into launchd plists
 lib/rotate-logs.sh  Log/report cleanup
+config/sandbox/   Sandbox profiles for the model process
 config/.env       Your secrets and project paths (gitignored)
 config/goals.md   Improvement goals for the meta-agent
 logs/             Execution logs

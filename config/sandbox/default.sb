@@ -1,0 +1,72 @@
+;; MacPilot sandbox profile: default
+;;
+;; run_agent "..." --sandbox default runs the model runner under Apple's
+;; sandbox-exec with this profile. The runner keeps what it needs to work
+;; (read most files, talk to the network, keep its own state) and loses what
+;; a hijacked model could use to do damage:
+;;
+;;   Writes   denied everywhere except temp folders, the runner's own state
+;;            folders, and MacPilot's reports/ and tmp/. The rest of the
+;;            MacPilot folder (scripts, config, logs, state) is read-only.
+;;   Reads    denied for config/.env and the usual credential folders.
+;;   Startup  the runner cannot change files that run code later, outside the
+;;            sandbox: its own settings, hooks, skills and plugins.
+;;
+;; The network is NOT limited: sandbox-exec cannot allow one host and deny
+;; the rest. Keep secrets out of the runner instead (see MACPILOT_RUNNER_ENV).
+;;
+;; Rules are read top to bottom and the last matching rule wins.
+;; Parameters passed by lib/macpilot.sh: HOME, MACPILOT_DIR (real paths).
+
+(version 1)
+(allow default)
+
+;; --- Writes: deny everything, then allow what a runner needs ---
+(deny file-write*)
+
+(allow file-write*
+  (subpath "/dev")
+  (subpath "/private/tmp")
+  (subpath "/private/var/folders")
+  (subpath "/private/var/tmp"))
+
+;; Runner state: sessions, caches, auth refresh
+(allow file-write*
+  (subpath (string-append (param "HOME") "/.claude"))
+  (regex (string-append "^" (param "HOME") "/\\.claude\\.json"))
+  (subpath (string-append (param "HOME") "/.acpx"))
+  (subpath (string-append (param "HOME") "/.codex"))
+  (subpath (string-append (param "HOME") "/.config/opencode"))
+  (subpath (string-append (param "HOME") "/.local/share/opencode"))
+  (subpath (string-append (param "HOME") "/.local/state"))
+  (subpath (string-append (param "HOME") "/.cache"))
+  (subpath (string-append (param "HOME") "/.npm"))
+  (subpath (string-append (param "HOME") "/Library/Caches"))
+  (subpath (string-append (param "HOME") "/Library/Keychains")))
+
+;; ...but not the files inside that state that run code or steer later sessions
+(deny file-write*
+  (regex (string-append "^" (param "HOME") "/\\.claude/settings[^/]*\\.json"))
+  (literal (string-append (param "HOME") "/.claude/CLAUDE.md"))
+  (subpath (string-append (param "HOME") "/.claude/hooks"))
+  (subpath (string-append (param "HOME") "/.claude/skills"))
+  (subpath (string-append (param "HOME") "/.claude/commands"))
+  (subpath (string-append (param "HOME") "/.claude/agents"))
+  (subpath (string-append (param "HOME") "/.claude/plugins")))
+
+;; MacPilot itself is read-only, wherever it lives, except its output folders
+(deny file-write* (subpath (param "MACPILOT_DIR")))
+(allow file-write*
+  (subpath (string-append (param "MACPILOT_DIR") "/reports"))
+  (subpath (string-append (param "MACPILOT_DIR") "/tmp")))
+
+;; --- Reads: deny secrets ---
+(deny file-read*
+  (literal (string-append (param "MACPILOT_DIR") "/config/.env"))
+  (subpath (string-append (param "HOME") "/.ssh"))
+  (subpath (string-append (param "HOME") "/.aws"))
+  (subpath (string-append (param "HOME") "/.gnupg"))
+  (subpath (string-append (param "HOME") "/.kube"))
+  (subpath (string-append (param "HOME") "/.docker"))
+  (subpath (string-append (param "HOME") "/.config/gh"))
+  (literal (string-append (param "HOME") "/.netrc")))

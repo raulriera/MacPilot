@@ -123,11 +123,12 @@ An agent that should work with every runner asks the model for text only and doe
 
 ### Safety
 
-Four controls live in `lib/macpilot.sh` and apply to every agent and every runner:
+Five controls live in `lib/macpilot.sh`. The first four apply to every agent and every runner; the sandbox is turned on per agent:
 
 - **`STOP` file** — `touch STOP` in the MacPilot directory and every agent exits (code 0, one log line) before it loads secrets, fetches data or calls a model. Remove the file to resume.
 - **Clean runner environment** — the runner starts under `env -i` with only `HOME`, `PATH`, `USER`, `TMPDIR` and `LANG`. Variables from `config/.env` and the schedule stay with the agent's shell code and never reach the model process. If the runner itself needs one (e.g. an auth token for unattended use), name it: `MACPILOT_RUNNER_ENV="CLAUDE_CODE_OAUTH_TOKEN"`. Never name a secret the model has no use for; fetch with it in shell and hand the model the resulting file.
 - **Quiet result** — when a result is empty or starts with `MACPILOT_OK`, `run_agent` logs it and sends no notification.
+- **Sandbox** — `run_agent "..." --sandbox default` runs the runner under Apple's built-in `sandbox-exec` with the profile `config/sandbox/default.sb`. The model process can write only to temp folders, its own state and MacPilot's `reports/` and `tmp/`; it cannot read `config/.env` or credential folders such as `~/.ssh`, and cannot change its own settings, hooks or plugins. Only the runner is sandboxed, so fetching, secrets and notifications stay in the agent's shell code. Limits: the network is not filtered (`sandbox-exec` cannot allow one host), and a runner's own nested sandbox cannot start inside it. A missing profile is an error, never an unsandboxed run. `digest` uses it; an agent whose model must run `xcodebuild` or edit a project needs that work moved into shell, or its own profile, first.
 - **Daily ping cap** — `notify` sends at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents, failures included. The next one is replaced by a single "cap reached" notice and the rest are only written to the agent's log. Counts live in `state/pings-<date>`.
 
 ### Claude CLI flags
@@ -186,6 +187,7 @@ MacPilot/
     rotate-logs.sh     # Deletes logs, reports and state older than 30 days
   config/
     schedule           # Every scheduled job, one line each
+    sandbox/default.sb # What a sandboxed model process may write and read
     .env.example       # Template for secrets and project paths
     goals.md           # User-directed improvement goals for the meta-agent
   tmp/                 # Temporary data files (cleaned up after each run)
@@ -239,12 +241,12 @@ Run `./test.sh` before every push. When adding or modifying agents, library code
 
 - **New agent** — add an env var guard test (section 7) that verifies it exits nonzero without its required env vars
 - **New schedule line** — automatically covered: section 2 generates and lints a plist for every line of `config/schedule`
-- **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, section 9 for the runner environment, quiet results, the ping cap and `STOP`, etc.)
+- **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, section 9 for the runner environment, quiet results, the ping cap and `STOP`, section 10 for the sandbox profile, etc.)
 - **Changes to `lib/schedule.sh`, `install.sh` or `uninstall.sh`** — update the selection tests (sections 3-4) or the schedule parsing and install tests (section 5)
 
 ## Adding a New Agent
 
-1. Create `agents/my-task.sh` — source the lib, guard on required env vars, call `run_agent` with your prompt
+1. Create `agents/my-task.sh` — source the lib, guard on required env vars, call `run_agent` with your prompt. Fetch data and write files in shell, and pass `--sandbox default` unless the model truly needs more access
 2. Add a line to `config/schedule` — label, script, when, and any variables
 3. Add env var guard tests to `test.sh` and verify they pass (`./test.sh`)
 4. Run `./install.sh` to activate it
@@ -299,6 +301,7 @@ Manual run: `lib/rotate-logs.sh [days]`
 
 - **No secrets or paths in scripts** — everything goes through `config/.env` (gitignored, `chmod 600`) or `config/schedule`
 - **No secrets in the model process** — the runner gets a clean environment; only variables named in `MACPILOT_RUNNER_ENV` pass through
+- **Sandboxed model runs** — agents that pass `--sandbox` run the model under `sandbox-exec` (see Safety)
 - **Kill switch** — a `STOP` file halts every agent
 - **No network exposure** — no servers, no ports, no listeners
 - **The runner handles auth** — no model tokens stored by MacPilot

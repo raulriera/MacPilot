@@ -18,7 +18,8 @@ week_ago="$(date -v-7d +%s)"
 # The shell fetches and trims the data, puts it in the prompt, and writes the
 # model's answer to the report file. The model needs no tools, no secrets and
 # no network, so this agent works with any runner (see MACPILOT_RUNNER in
-# lib/macpilot.sh), including a local model that only reads stdin.
+# lib/macpilot.sh), including a local model that only reads stdin. The model
+# runs sandboxed, so even a hijacked one cannot change files or read secrets.
 IFS=','
 set -- $DIGEST_TOPICS
 unset IFS
@@ -84,6 +85,7 @@ ${reddit_posts:-[]}
 Hacker News posts (JSON):
 ${hn_posts:-[]}" \
     --max-turns 1 \
+    --sandbox default \
     --quiet)"; then
     printf '%s\n' "$report" > "$report_file"
     echo "Report written: $report_file"

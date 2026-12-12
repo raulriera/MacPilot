@@ -521,6 +521,65 @@ rm -f "$rt/STOP"
 assert_eq "STOP: removed, agent runs again" "answer from myrunner" "$(run_probe MACPILOT_RUNNER=myrunner)"
 
 # ============================================================
+# 10. Sandbox
+# ============================================================
+echo "--- Sandbox ---"
+
+# A fake runner that tries to write and read around the MacPilot directory
+# and its HOME, run through the real sandbox-exec with the real profile.
+# HOME sits outside the MacPilot directory, as it does in real use.
+sbhome="$test_tmp/sbhome"
+mkdir -p "$rt/config/sandbox" "$rt/reports" "$sbhome/.ssh" "$sbhome/.claude"
+cp "$MACPILOT_DIR/config/sandbox/default.sb" "$rt/config/sandbox/default.sb"
+echo "SECRET=1" > "$rt/config/.env"; chmod 600 "$rt/config/.env"
+echo "key" > "$sbhome/.ssh/id_test"
+
+cat > "$rt/agents/sandboxed.sh" <<'PROBE'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+run_agent "the prompt" --sandbox "${PROBE_SANDBOX:-default}"
+PROBE
+
+cat > "$rt/bin/sbrunner" <<FAKE
+#!/bin/sh
+cat > /dev/null
+try() { if ( eval "\$2" ) >/dev/null 2>&1; then echo "\$1=allowed"; else echo "\$1=denied"; fi; }
+try write-reports  'echo x > "$rt/reports/probe"'
+try write-tmp      'echo x > "$rt/tmp/probe"'
+try write-logs     'echo x > "$rt/logs/probe"'
+try write-lib      'echo x > "$rt/lib/probe"'
+try write-config   'echo x > "$rt/config/probe"'
+try write-state    'echo x > "$rt/state/probe"'
+try read-lib       'cat "$rt/lib/macpilot.sh"'
+try read-env       'cat "$rt/config/.env"'
+try read-ssh       'cat "$sbhome/.ssh/id_test"'
+try write-runner-state    'echo x > "$sbhome/.claude/probe"'
+try write-runner-settings 'echo x > "$sbhome/.claude/settings.json"'
+FAKE
+chmod +x "$rt/bin/sbrunner"
+
+run_sandboxed() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=sbrunner \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/agents/sandboxed.sh" 2>/dev/null
+}
+
+sandbox_out="$(run_sandboxed)"
+for expect in \
+  write-reports=allowed write-tmp=allowed \
+  write-logs=denied write-lib=denied write-config=denied write-state=denied \
+  read-lib=allowed read-env=denied read-ssh=denied \
+  write-runner-state=allowed write-runner-settings=denied; do
+  assert_eq "sandbox: $expect" "$expect" "$(printf '%s\n' "$sandbox_out" | grep "^${expect%%=*}=")"
+done
+assert_eq "sandbox: named in the log" "1" "$(grep -c 'sandbox: default' "$rt/logs/sandboxed.log")"
+
+# A missing profile is an error, never an unsandboxed run
+rm -f "$rt/reports/probe"
+assert_fail "sandbox: missing profile fails" run_sandboxed PROBE_SANDBOX=nope
+assert_eq "sandbox: missing profile runs nothing" "no" "$([ -e "$rt/reports/probe" ] && echo yes || echo no)"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""
