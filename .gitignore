@@ -1,7 +1,15 @@
 config/.env
+config/schedule
+agents/
 logs/
 reports/
 tmp/
+state/
+memory/
+inbox/
+approved/
+done/
+STOP
 .DS_Store
 *.profraw
 .worktrees/
