@@ -654,6 +654,78 @@ assert_ok "improve: no changes is not an error" run_improve none
 assert_eq "improve: no changes leaves no proposal folder" "0" "$(ls -d "$rt"/reports/improve-*/ 2>/dev/null | grep -c '')"
 
 # ============================================================
+# 12. test-xcode-project: tests run in shell, the model only on failure
+# ============================================================
+echo "--- test-xcode-project ---"
+
+cp "$MACPILOT_DIR/examples/test-xcode-project.sh" "$rt/examples/test-xcode-project.sh"
+
+# A project that sync_repo accepts: a clone with a remote and a clean tree
+git init -q --bare "$rt/origin.git"
+git clone -q "$rt/origin.git" "$rt/proj" 2>/dev/null
+( cd "$rt/proj" && echo app > App.swift && git add App.swift \
+  && git -c user.name=test -c user.email=test@example.com commit -q -m init \
+  && git push -q origin HEAD 2>/dev/null )
+
+# A fake xcodebuild: lists one scheme, and passes or fails as the flag file says
+cat > "$rt/bin/xcodebuild" <<FAKE
+#!/bin/sh
+case "\$1" in
+  -list) echo '{"project":{"schemes":["App"]}}' ;;
+  test)
+    echo "\$*" > "$rt/xcodebuild-args"
+    if [ -e "$rt/xcode-fails" ]; then
+      echo "Test Case '-[AppTests testLogin]' failed (0.1 seconds)."
+      echo "Executed 3 tests, with 1 failure (0 unexpected) in 0.2 seconds"
+      echo "** TEST FAILED **"
+      exit 65
+    fi
+    echo "Executed 3 tests, with 0 failures (0 unexpected) in 0.2 seconds"
+    echo "** TEST SUCCEEDED **"
+    ;;
+esac
+FAKE
+# A fake model that records what it was shown, where the sandbox lets it write
+cat > "$rt/bin/planner" <<FAKE
+#!/bin/sh
+cat > "$rt/reports/planner-stdin"
+summary="$rt/tmp/test-xcode-project-xcodebuild.txt"
+cp "\$summary" "$rt/reports/planner-summary" 2>/dev/null
+echo "fix plan written"
+FAKE
+chmod +x "$rt/bin/xcodebuild" "$rt/bin/planner"
+
+# The library puts Xcode's tools first on PATH unless they are already there;
+# listing them after the fake bin keeps the fake xcodebuild in front.
+xcode_tools="$(xcode-select -p 2>/dev/null)/usr/bin"
+run_xcode_agent() {
+  rm -rf "$rt/reports"; mkdir -p "$rt/reports"
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=planner \
+    PROJECT_DIR="$rt/proj" TEST_PLAN=Unit \
+    PATH="$rt/bin:$xcode_tools:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    sh "$rt/examples/test-xcode-project.sh" 2>/dev/null
+}
+
+# Green: a report from shell, no model run
+rm -f "$rt/xcode-fails"
+out="$(run_xcode_agent)"
+assert_eq "xcode green: summary printed" "1" "$(printf '%s\n' "$out" | grep -c 'All tests passed. Executed 3 tests')"
+assert_eq "xcode green: report written by shell" "1" "$(grep -c 'All tests passed' "$rt"/reports/test-xcode-project-*.md)"
+assert_eq "xcode green: model not called" "no" "$([ -e "$rt/reports/planner-stdin" ] && echo yes || echo no)"
+assert_eq "xcode: scheme, test plan and destination passed" \
+  "test -scheme App -testPlan Unit -destination platform=iOS Simulator,name=iPhone 16" "$(cat "$rt/xcodebuild-args")"
+
+# Red: the model is called and shown the failure, not asked to run anything
+touch "$rt/xcode-fails"
+out="$(run_xcode_agent)"
+assert_eq "xcode red: model called" "fix plan written" "$(printf '%s\n' "$out" | tail -1)"
+assert_ok "xcode red: model shown the failing test" grep -q "testLogin.*failed" "$rt/reports/planner-summary"
+assert_eq "xcode red: model shown the exit code" "1" "$(grep -c 'xcodebuild exit code: 65' "$rt/reports/planner-summary")"
+assert_ok "xcode red: prompt names the summary file" grep -q 'test-xcode-project-xcodebuild.txt' "$rt/reports/planner-stdin"
+assert_eq "xcode red: model ran sandboxed" "1" "$(tail -5 "$rt/logs/test-xcode-project.log" | grep -c 'sandbox: default')"
+rm -f "$rt/xcode-fails"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""

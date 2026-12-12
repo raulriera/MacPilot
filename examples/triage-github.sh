@@ -4,7 +4,7 @@
 
 if [ -z "$GITHUB_REPO" ]; then
   echo "GITHUB_REPO not set" >&2
-  notify "MacPilot: $AGENT_NAME" "GITHUB_REPO not set. Check .env or plist." "high"
+  notify "MacPilot: $AGENT_NAME" "GITHUB_REPO not set. Check .env or config/schedule." "high"
   exit 1
 fi
 
@@ -23,7 +23,8 @@ trap 'rm -f "$issues_file"' EXIT INT TERM
 gh issue list --repo "$GITHUB_REPO" --state open --limit 100 \
   --json number,title,body,labels,createdAt,author > "$issues_file" 2>/dev/null
 
-if [ ! -s "$issues_file" ]; then
+# An empty list is "[]", so count the issues instead of checking the file size
+if [ "$(jq 'length' "$issues_file" 2>/dev/null || echo 0)" -eq 0 ]; then
   echo "No open issues or failed to fetch from $GITHUB_REPO" >&2
   notify "MacPilot: $AGENT_NAME" "No open issues or fetch failed for $GITHUB_REPO."
   rm -f "$issues_file"
@@ -50,6 +51,7 @@ Step 3 — Write a triage report to $MACPILOT_REPORTS/github-$(date +%Y%m%d).md 
 
 IMPORTANT: After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work." \
   --max-turns 10 \
+  --sandbox default \
   --allowedTools "Read Write"
 
 rm -f "$issues_file"

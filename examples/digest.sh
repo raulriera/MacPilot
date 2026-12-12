@@ -6,7 +6,7 @@
 
 if [ -z "$DIGEST_TOPICS" ]; then
   echo "DIGEST_TOPICS not set" >&2
-  notify "MacPilot: $AGENT_NAME" "DIGEST_TOPICS not set. Check .env or plist." "high"
+  notify "MacPilot: $AGENT_NAME" "DIGEST_TOPICS not set. Check .env or config/schedule." "high"
   exit 1
 fi
 

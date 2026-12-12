@@ -190,14 +190,42 @@ notify() {
   osascript -e "display notification \"$safe_message\" with title \"$safe_title\"" 2>/dev/null || true
 }
 
+# --- With timeout ---
+# Runs a command and kills it if it is still going after N seconds, since
+# macOS has no timeout(1). Returns the command's exit code (nonzero when it
+# was killed). stdin, stdout and stderr are the caller's, so it works in a
+# pipeline or with redirections. The watchdog's own output goes to /dev/null
+# so its sleep never holds the caller's stdout open: a "$(...)" around this
+# would otherwise wait for the whole timeout.
+#
+# Usage: with_timeout SECONDS command [args...]
+
+with_timeout() {
+  _seconds="$1"
+  shift
+
+  "$@" <&0 &
+  _pid=$!
+
+  ( sleep "$_seconds" && kill "$_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  _watcher=$!
+
+  wait "$_pid" 2>/dev/null && _code=0 || _code=$?
+
+  kill "$_watcher" 2>/dev/null || true
+  wait "$_watcher" 2>/dev/null || true
+
+  return "$_code"
+}
+
 # --- Run agent ---
 # The main entry point for agents. Takes a prompt string and optional flag
 # overrides, then:
 #   1. Parses flags (--model, --max-turns, --timeout, --allowedTools,
 #      --sandbox, --quiet)
 #   2. Builds the runner command from MACPILOT_RUNNER (see below)
-#   3. Runs it with the prompt on stdin and a background timeout watchdog that
-#      kills the process if it hangs (not every runner has its own timeout)
+#   3. Runs it with the prompt on stdin, under with_timeout, which kills the
+#      process if it hangs (not every runner has its own timeout)
 #   4. Takes the runner's stdout as the result. Only the claude runner prints
 #      JSON, which is parsed with jq (array and object formats, turn usage,
 #      error_max_turns subtypes); every other runner prints plain text
@@ -361,20 +389,8 @@ $prompt"
   tmpfile="$(mktemp)"
   trap 'rm -f "$tmpfile"' EXIT INT TERM
 
-  printf '%s' "$prompt" | "$@" > "$tmpfile" 2>> "$log_file" &
-  pid=$!
-
-  # Kill the process if it exceeds the timeout. The watchdog's output goes to
-  # /dev/null so its sleep never holds stdout open: a caller capturing
-  # "$(run_agent ...)" would otherwise wait for the whole timeout.
-  ( sleep "$timeout" && kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
-  watcher=$!
-
-  wait "$pid" 2>/dev/null && exit_code=0 || exit_code=$?
-
-  # Clean up the watcher
-  kill "$watcher" 2>/dev/null || true
-  wait "$watcher" 2>/dev/null || true
+  printf '%s' "$prompt" | with_timeout "$timeout" "$@" > "$tmpfile" 2>> "$log_file" \
+    && exit_code=0 || exit_code=$?
 
   result="$(cat "$tmpfile")"
   rm -f "$tmpfile"

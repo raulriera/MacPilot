@@ -6,27 +6,28 @@
 
 if [ -z "$PROJECT_DIR" ]; then
   echo "PROJECT_DIR not set" >&2
-  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or plist."
+  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or config/schedule."
   exit 1
 fi
 
 if [ -z "$BUGSNAG_API_KEY" ]; then
   echo "BUGSNAG_API_KEY not set" >&2
-  notify "MacPilot: $AGENT_NAME" "BUGSNAG_API_KEY not set. Check .env or plist."
+  notify "MacPilot: $AGENT_NAME" "BUGSNAG_API_KEY not set. Check .env or config/schedule."
   exit 1
 fi
 
 if [ -z "$BUGSNAG_PROJECT_ID" ]; then
   echo "BUGSNAG_PROJECT_ID not set" >&2
-  notify "MacPilot: $AGENT_NAME" "BUGSNAG_PROJECT_ID not set. Check .env or plist."
+  notify "MacPilot: $AGENT_NAME" "BUGSNAG_PROJECT_ID not set. Check .env or config/schedule."
   exit 1
 fi
 
 cd "$PROJECT_DIR" || exit 1
 sync_repo || exit 1
 
-# Fetch BugSnag data in shell (outside Claude) to avoid passing untrusted
-# external data through a prompt that has Bash access.
+# Fetch BugSnag data in shell, where the API key lives. The model only gets
+# the resulting file, reads the project, and writes the plan; it runs sandboxed
+# and never sees the key.
 bugsnag_file="$MACPILOT_TMP/bugsnag-data.json"
 trap 'rm -f "$bugsnag_file"' EXIT INT TERM
 
@@ -73,6 +74,7 @@ Step 3 — Write a fix plan to $MACPILOT_REPORTS/bugsnag-$(date +%Y%m%d).md with
 
 IMPORTANT: After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work." \
   --max-turns 10 \
+  --sandbox default \
   --allowedTools "Read Write Glob Grep"
 
 rm -f "$bugsnag_file"

@@ -46,23 +46,28 @@ To use an example, either schedule it where it is (`examples/digest.sh` in a sch
 
 ### An agent is a script and a schedule line
 
-**1. A shell script** (`examples/test-xcode-project.sh`):
+**1. A shell script** (`examples/triage-github.sh`, shortened):
 
 ```sh
 #!/bin/sh
+# Required: GITHUB_REPO — GitHub repo in owner/name format
 . "$(dirname "$0")/../lib/macpilot.sh"
 
-if [ -z "$PROJECT_DIR" ]; then
-  echo "PROJECT_DIR not set" >&2
-  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or config/schedule."
+if [ -z "$GITHUB_REPO" ]; then
+  echo "GITHUB_REPO not set" >&2
+  notify "MacPilot: $AGENT_NAME" "GITHUB_REPO not set. Check .env or config/schedule."
   exit 1
 fi
 
-cd "$PROJECT_DIR" || exit 1
+# Shell does the fetching (it holds the credentials)...
+issues_file="$MACPILOT_TMP/github-issues.json"
+gh issue list --repo "$GITHUB_REPO" --json number,title,body > "$issues_file"
 
-run_agent "Run the $TEST_PLAN test plan and propose fixes for any failures. ..." \
+# ...and the sandboxed model only reads the result and writes a report
+run_agent "Read $issues_file and write a triage report to $MACPILOT_REPORTS/github-$(date +%Y%m%d).md ..." \
   --max-turns 10 \
-  --allowedTools "Read Bash Write Glob Grep"
+  --sandbox default \
+  --allowedTools "Read Write"
 ```
 
 **2. A line in `config/schedule`:**
@@ -105,6 +110,7 @@ The `.env` file provides defaults. Variables already set in the environment (via
 - **Agent name** — uses `MACPILOT_AGENT_NAME` if set, otherwise derives from script filename
 - **Kill switch** — exits before doing anything if a `STOP` file exists in the MacPilot directory (see Safety)
 - **Sync repo** — `sync_repo` fetches origin, checks out the default branch, and pulls with `--ff-only`. Fails if the working tree is dirty. Project-scoped agents call this after `cd "$PROJECT_DIR"` to stay up to date with the remote.
+- **With timeout** — `with_timeout SECONDS command...` kills a command that runs too long (macOS has no `timeout`); use it for slow shell steps such as `xcodebuild`
 - **Call the runner** — builds the command from `MACPILOT_RUNNER` (see Runner), pipes the prompt to it on stdin, with sensible defaults and a timeout
 - **Parse output** — the runner's stdout is the result; the `claude` runner's JSON goes through `jq` to extract the text response
 - **Log** — appends timestamped results to the agent's log file
@@ -140,7 +146,7 @@ Five controls live in `lib/macpilot.sh`. The first four apply to every agent and
 - **`STOP` file** — `touch STOP` in the MacPilot directory and every agent exits (code 0, one log line) before it loads secrets, fetches data or calls a model. Remove the file to resume.
 - **Clean runner environment** — the runner starts under `env -i` with only `HOME`, `PATH`, `USER`, `TMPDIR` and `LANG`. Variables from `config/.env` and the schedule stay with the agent's shell code and never reach the model process. If the runner itself needs one (e.g. an auth token for unattended use), name it: `MACPILOT_RUNNER_ENV="CLAUDE_CODE_OAUTH_TOKEN"`. Never name a secret the model has no use for; fetch with it in shell and hand the model the resulting file.
 - **Quiet result** — when a result is empty or starts with `MACPILOT_OK`, `run_agent` logs it and sends no notification.
-- **Sandbox** — `run_agent "..." --sandbox default` runs the runner under Apple's built-in `sandbox-exec` with the profile `config/sandbox/default.sb`. The model process can write only to temp folders, its own state and MacPilot's `reports/` and `tmp/`; it cannot read `config/.env` or credential folders such as `~/.ssh`, and cannot change its own settings, hooks or plugins. Only the runner is sandboxed, so fetching, secrets and notifications stay in the agent's shell code. Limits: the network is not filtered (`sandbox-exec` cannot allow one host), and a runner's own nested sandbox cannot start inside it. A missing profile is an error, never an unsandboxed run. `digest` uses it; an agent whose model must run `xcodebuild` or edit a project needs that work moved into shell, or its own profile, first.
+- **Sandbox** — `run_agent "..." --sandbox default` runs the runner under Apple's built-in `sandbox-exec` with the profile `config/sandbox/default.sb`. The model process can write only to temp folders, its own state and MacPilot's `reports/` and `tmp/`; it cannot read `config/.env` or credential folders such as `~/.ssh`, and cannot change its own settings, hooks or plugins. Only the runner is sandboxed, so fetching, secrets and notifications stay in the agent's shell code. Limits: the network is not filtered (`sandbox-exec` cannot allow one host), and a runner's own nested sandbox cannot start inside it. A missing profile is an error, never an unsandboxed run. Every example agent uses it. An agent whose model would need to build, run tools or edit a project does that work in shell instead and hands the model the result, as `examples/test-xcode-project.sh` does with `xcodebuild`.
 - **Daily ping cap** — `notify` sends at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents, failures included. The next one is replaced by a single "cap reached" notice and the rest are only written to the agent's log. Counts live in `state/pings-<date>`.
 
 ### Claude CLI flags
@@ -344,13 +350,13 @@ These live in `examples/` and are meant to be copied or scheduled as they are.
 
 ### Nightly Xcode test run (2 AM)
 
-Runs an Xcode test plan, analyzes failures, and writes a fix plan. Reusable across projects via env vars.
+Runs `xcodebuild test` in shell. A green run writes a one-line report without calling a model. A red run hands the failure lines to the model, which reads the code and writes a fix plan. Reusable across projects via variables.
 
 ```sh
 PROJECT_DIR=~/Developer/MyApp TEST_PLAN=AllTargets ./examples/test-xcode-project.sh
 ```
 
-**You wake up:** notification says "All 295 tests pass" or "3 failures — fix plan written." You open the report in `reports/` and decide what to act on.
+**You wake up:** notification says "All tests passed. Executed 295 tests" or carries the start of the fix plan. You open the report in `reports/` and decide what to act on.
 
 ### Daily BugSnag triage → code plan (8 AM)
 
