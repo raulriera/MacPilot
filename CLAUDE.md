@@ -24,7 +24,7 @@ Agents are fire-and-forget. They run unattended and produce **local artifacts** 
 - **Push notification** — via ntfy.sh if configured, plus osascript locally (always)
 - **Log file** — full output in `logs/` (always)
 - **Reports** — triage reports and fix plans in `reports/` (per agent)
-- **Git branches** — agent creates a local branch with its changes (per agent)
+- **Proposals** — an agent that changes files writes its changes to a copy for you to apply, or to a local git branch in a project (per agent)
 
 Agents never take public-facing actions — no opening GitHub issues, no creating PRs, no posting comments. The repo may be public. Agents work locally and you decide what to publish.
 
@@ -191,7 +191,7 @@ MacPilot/
     triage-bugs.sh     # BugSnag error triage
     triage-github.sh   # GitHub issues triage
     test-xcode-project.sh  # Run Xcode test plans
-    improve.sh         # Self-improving meta-agent (proposes changes on a branch)
+    improve.sh         # Meta-agent: proposes changes to your agents in reports/improve-<date>/
     digest.sh          # Weekly Reddit + HN digest per topic
   agents/              # Your own agents (untracked)
   lib/
@@ -370,13 +370,13 @@ Fetches all open issues, groups duplicates, ranks by severity, and writes a prio
 
 ### Weekly self-improvement (Sunday 4 AM)
 
-Reads `config/goals.md`, recent logs, and reports, then proposes improvements to MacPilot itself on a git branch.
+Reads `config/goals.md`, recent logs, and reports, then proposes improvements to the agents you actually run: your `agents/` and `config/schedule`. It never changes them. The model edits a copy in `reports/improve-<date>/` (sandboxed, so that copy is the only place it can write), and the script checks that every proposed script parses and every schedule line is valid. It needs no git, which is why it works on your untracked files.
 
 ```sh
 ./examples/improve.sh
 ```
 
-**You review:** `git diff main..improve/20260222`, read `reports/improve-20260222.md`, cherry-pick or merge what you like.
+**You review:** read `reports/improve-20260222.md`, which ends with the exact `diff` and `cp` commands to compare and apply the proposal, then run `./install.sh`. Changes it thinks the shared library needs are described in the report, not made.
 
 ### Weekly Reddit + HN digest (Friday 6 PM)
 

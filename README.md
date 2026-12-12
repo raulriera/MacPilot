@@ -8,7 +8,7 @@
 
 Scheduled autonomous Claude agents for macOS. Shell scripts + launchd, nothing else.
 
-Each agent is a `.sh` file with a prompt and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, git branches — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes on a branch for you to review.
+Each agent is a `.sh` file with a prompt and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, git branches — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes to your agents in a folder for you to review and apply.
 
 ## Requirements
 

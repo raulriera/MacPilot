@@ -603,6 +603,57 @@ assert_fail "sandbox: missing profile fails" run_sandboxed PROBE_SANDBOX=nope
 assert_eq "sandbox: missing profile runs nothing" "no" "$([ -e "$rt/reports/probe" ] && echo yes || echo no)"
 
 # ============================================================
+# 11. improve: proposes changes to the user's agents without touching them
+# ============================================================
+echo "--- improve ---"
+
+mkdir -p "$rt/examples" "$rt/agents"
+cp "$MACPILOT_DIR/examples/improve.sh" "$rt/examples/improve.sh"
+cp "$MACPILOT_DIR/lib/schedule.sh" "$rt/lib/schedule.sh"
+printf '#!/bin/sh\necho mine\n' > "$rt/agents/mine.sh"
+echo "mine | agents/mine.sh | daily 08:00" > "$rt/config/schedule"
+
+# A fake model that edits the proposal copy the way IMPROVE_MODE says
+cat > "$rt/bin/improver" <<FAKE
+#!/bin/sh
+cat > /dev/null
+proposal="\$(echo "$rt"/reports/improve-*/)"
+case "\$IMPROVE_MODE" in
+  edit)  echo "# tuned" >> "\$proposal/agents/mine.sh"
+         echo "extra | agents/mine.sh | weekly mon 09:00" >> "\$proposal/schedule" ;;
+  break) echo "broken | agents/mine.sh | daily 99:00" >> "\$proposal/schedule" ;;
+esac
+echo "# Improve report" > "\${proposal%/}.md"
+echo "done"
+FAKE
+chmod +x "$rt/bin/improver"
+
+run_improve() {
+  rm -rf "$rt/reports"; mkdir -p "$rt/reports"
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=improver \
+    MACPILOT_RUNNER_ENV=IMPROVE_MODE IMPROVE_MODE="$1" \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    sh "$rt/examples/improve.sh" >/dev/null 2>&1
+}
+live_agent="$(cat "$rt/agents/mine.sh")"
+live_schedule="$(cat "$rt/config/schedule")"
+
+assert_ok "improve: a valid proposal succeeds" run_improve edit
+proposal="$(echo "$rt"/reports/improve-*/)"
+assert_eq "improve: live agent untouched" "$live_agent" "$(cat "$rt/agents/mine.sh")"
+assert_eq "improve: live schedule untouched" "$live_schedule" "$(cat "$rt/config/schedule")"
+assert_eq "improve: proposal holds the edited agent" "1" "$(grep -c '# tuned' "$proposal/agents/mine.sh")"
+assert_eq "improve: proposal holds the edited schedule" "2" "$(grep -c '' "$proposal/schedule")"
+assert_eq "improve: report says how to apply" "1" "$(grep -c '^## How to review and apply' "$rt"/reports/improve-*.md)"
+
+assert_fail "improve: a proposal with a bad schedule line fails" run_improve break
+assert_eq "improve: the report warns not to apply it" "1" "$(grep -c 'failed its checks' "$rt"/reports/improve-*.md)"
+assert_eq "improve: live schedule still untouched" "$live_schedule" "$(cat "$rt/config/schedule")"
+
+assert_ok "improve: no changes is not an error" run_improve none
+assert_eq "improve: no changes leaves no proposal folder" "0" "$(ls -d "$rt"/reports/improve-*/ 2>/dev/null | grep -c '')"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""
