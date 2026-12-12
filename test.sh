@@ -373,7 +373,7 @@ run_agent() { :; }
 STUB
 
 # Copy agent scripts into the temp dir (relative source path resolves to our stub)
-for agent in test-xcode-project triage-bugs triage-github digest; do
+for agent in test-xcode-project triage-bugs triage-github digest checkin; do
   cp "$MACPILOT_DIR/examples/$agent.sh" "$test_tmp/agents/$agent.sh"
   chmod +x "$test_tmp/agents/$agent.sh"
 done
@@ -401,6 +401,10 @@ assert_fail "triage-github fails without GITHUB_REPO" \
 # digest.sh without DIGEST_TOPICS
 assert_fail "digest fails without DIGEST_TOPICS" \
   env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/digest.sh"
+
+# checkin.sh without CHECKIN_COMMAND
+assert_fail "checkin fails without CHECKIN_COMMAND" \
+  env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/checkin.sh"
 
 # ============================================================
 # 8. Runner selection
@@ -551,7 +555,7 @@ run_notifying() {
     PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
     "$@" sh "$rt/agents/probe.sh" >/dev/null 2>&1
 }
-curl_calls() { grep -c "" "$rt/out/curl" 2>/dev/null || true; }
+curl_calls() { if [ -f "$rt/out/curl" ]; then grep -c "" "$rt/out/curl"; else echo 0; fi; }
 
 # Secrets in the agent's environment do not reach the runner
 run_probe MACPILOT_RUNNER=envrunner BUGSNAG_API_KEY=secret RUNNER_TOKEN=tok >/dev/null
@@ -836,6 +840,62 @@ echo "I moved to a new project." >> "$rt/memory/USER.md"
 run_dream same
 assert_eq "dream: the user's own edit is committed" "2" "$(commits)"
 rm -rf "$rt/memory"
+
+# ============================================================
+# 14. brief and checkin: speak only when there is something to say
+# ============================================================
+echo "--- brief and checkin ---"
+
+cp "$MACPILOT_DIR/examples/brief.sh" "$MACPILOT_DIR/examples/checkin.sh" "$rt/examples/"
+# A fake model that counts its calls and answers as SAY tells it
+cat > "$rt/bin/speaker" <<FAKE
+#!/bin/sh
+cat > "$rt/reports/speaker-stdin"
+echo call >> "$rt/reports/speaker-calls"
+echo "\${SAY:-MACPILOT_OK}"
+FAKE
+chmod +x "$rt/bin/speaker"
+run_example() {
+  script="$1"; shift
+  env -i HOME="$sbhome" NTFY_TOPIC=topic MACPILOT_RUNNER=speaker MACPILOT_RUNNER_ENV=SAY \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/examples/$script" >/dev/null 2>&1
+}
+calls() { if [ -f "$rt/reports/speaker-calls" ]; then grep -c '' "$rt/reports/speaker-calls"; else echo 0; fi; }
+reset_runs() { rm -rf "$rt/logs" "$rt/reports" "$rt/state" "$rt/out/curl"; mkdir -p "$rt/logs" "$rt/reports" "$rt/state"; }
+
+# brief: nothing ran, so no model call
+reset_runs
+assert_ok "brief: an empty day is not an error" run_example brief.sh
+assert_eq "brief: an empty day calls no model" "0" "$(calls)"
+
+# brief: something to say becomes a report and a notification
+echo "[2026-12-11 02:00:00] FAILED (exit 1)" > "$rt/logs/test-xcode-project.log"
+run_example brief.sh SAY="Tests failed overnight."
+assert_eq "brief: model shown the log" "1" "$(grep -c 'FAILED (exit 1)' "$rt/reports/speaker-stdin")"
+assert_eq "brief: brief saved" "Tests failed overnight." "$(cat "$rt"/reports/brief-*.md)"
+assert_eq "brief: one notification" "1" "$(curl_calls)"
+
+# brief: MACPILOT_OK writes nothing and sends nothing
+reset_runs
+echo "[2026-12-11 02:00:00] OK" > "$rt/logs/test-xcode-project.log"
+run_example brief.sh
+assert_eq "brief: quiet day, no brief file" "0" "$(ls "$rt/reports" | grep -c '^brief-')"
+assert_eq "brief: quiet day, no notification" "0" "$(curl_calls)"
+
+# checkin: the command's output goes to the model once, then only when it changes
+reset_runs
+echo "clean" > "$rt/watched"
+run_example checkin.sh CHECKIN_COMMAND="cat $rt/watched"
+assert_eq "checkin: first run calls the model" "1" "$(calls)"
+assert_eq "checkin: model shown the output" "1" "$(grep -c '^clean$' "$rt/reports/speaker-stdin")"
+assert_eq "checkin: MACPILOT_OK sends no notification" "0" "$(curl_calls)"
+run_example checkin.sh CHECKIN_COMMAND="cat $rt/watched"
+assert_eq "checkin: unchanged output, no second call" "1" "$(calls)"
+echo "3 files modified" > "$rt/watched"
+run_example checkin.sh CHECKIN_COMMAND="cat $rt/watched" SAY="Uncommitted work in MyApp."
+assert_eq "checkin: changed output calls the model again" "2" "$(calls)"
+assert_eq "checkin: something to say sends a notification" "1" "$(curl_calls)"
 
 # ============================================================
 # Summary

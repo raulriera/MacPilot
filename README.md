@@ -71,6 +71,8 @@ To pause everything without uninstalling, `touch STOP` in the MacPilot directory
 | `triage-bugs.sh` | Turns the top BugSnag error into a fix plan against your code | `PROJECT_DIR`, `BUGSNAG_API_KEY`, `BUGSNAG_PROJECT_ID` |
 | `test-xcode-project.sh` | Runs your Xcode tests; on failure, writes a fix plan | `PROJECT_DIR` |
 | `improve.sh` | Reads your goals, logs and reports, and proposes changes to your agents in `reports/improve-<date>/` | `config/goals.md` |
+| `brief.sh` | Morning brief: what ran, what failed, what needs a decision; silent on a quiet day | nothing |
+| `checkin.sh` | Runs a command you choose on a schedule and notifies you only when its output needs attention | `CHECKIN_COMMAND` |
 | `dream.sh` | Distils the week's logs and reports into the shared memory file | nothing |
 | `example.sh` | One-line starter to check your setup | nothing |
 

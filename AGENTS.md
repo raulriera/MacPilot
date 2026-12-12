@@ -122,6 +122,7 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 | `improve` | 11 |
 | `test-xcode-project` | 12 |
 | Memory injection, `dream` | 13 |
+| `brief`, `checkin` | 14 |
 
 ## Releases
 

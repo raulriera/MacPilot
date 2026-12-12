@@ -23,3 +23,5 @@ digest             | examples/digest.sh             | weekly fri 18:00 | DIGEST_
 improve            | examples/improve.sh            | weekly sun 04:00
 dream              | examples/dream.sh              | weekly sun 05:00
 rotate-logs        | lib/rotate-logs.sh             | weekly sun 03:00
+brief              | examples/brief.sh              | daily 07:30
+checkin-myapp      | examples/checkin.sh            | hourly :00,:30 8-18 | CHECKIN_COMMAND=git -C ~/Developer/MyApp status --short | CHECKIN_FOCUS=Uncommitted work left overnight
