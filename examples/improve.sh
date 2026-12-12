@@ -3,8 +3,8 @@
 #
 # Proposes improvements to the agents you actually run. Your files are never
 # changed: the model edits a copy in reports/improve-<date>/, and the step that
-# would apply it waits in inbox/ until you approve it. Nothing here needs git, so it works on agents/ and
-# config/schedule even though git ignores them.
+# would apply it waits in inbox/ until you approve it. Nothing here needs git,
+# so it works on agents/ and config/schedule even though git ignores them.
 . "$(dirname "$0")/../lib/macpilot.sh"
 
 cd "$MACPILOT_DIR" || exit 1
@@ -82,14 +82,20 @@ else
 fi
 
 # File the apply step in the inbox. It runs only if the user approves it, and
-# only if the proposal folder is still what it was when it was checked here:
-# reports/ is writable by sandboxed agents, so the step carries a checksum.
-proposal_sum() { (cd "$1" && find . -type f -exec cksum {} + | sort | cksum); }
+# only if nothing moved since it was checked here, so it carries two checksums:
+# of the proposal folder (reports/ is writable by sandboxed agents) and of the
+# live files (the proposal is a full copy, and would undo a later edit).
+sum_of='find . -type f -exec cksum {} + | sort | cksum'
 if [ -z "$problems" ]; then
-  sum="$(proposal_sum "$MACPILOT_REPORTS/improve-$TODAY")"
+  sum="$(cd "$PROPOSAL" && eval "$sum_of")"
+  live_sum="$( { cd "$MACPILOT_DIR/agents" && eval "$sum_of"; cksum < "$MACPILOT_DIR/config/schedule"; } | cksum)"
   propose "improve-$TODAY" "Apply improve's proposed changes to agents/ and config/schedule (read reports/improve-$TODAY.md first)" > /dev/null <<ACTION
-if [ "\$(cd "reports/improve-$TODAY" && find . -type f -exec cksum {} + | sort | cksum)" != "$sum" ]; then
+if [ "\$(cd "reports/improve-$TODAY" && $sum_of)" != "$sum" ]; then
   echo "reports/improve-$TODAY changed after it was proposed. Nothing applied." >&2
+  exit 1
+fi
+if [ "\$( { (cd agents && $sum_of); cksum < config/schedule; } | cksum)" != "$live_sum" ]; then
+  echo "agents/ or config/schedule changed after this was proposed. Nothing applied; wait for the next proposal." >&2
   exit 1
 fi
 cp -R "reports/improve-$TODAY/agents/." agents/

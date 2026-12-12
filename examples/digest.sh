@@ -21,7 +21,9 @@ week_ago="$(date -v-7d +%s)"
 # lib/macpilot.sh), including a local model that only reads stdin. The model
 # runs sandboxed, so even a hijacked one cannot change files or read secrets.
 IFS=','
+set -f
 set -- $DIGEST_TOPICS
+set +f
 unset IFS
 
 failed=0

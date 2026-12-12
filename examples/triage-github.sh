@@ -21,7 +21,7 @@ issues_file="$MACPILOT_TMP/github-issues.json"
 trap 'rm -f "$issues_file"' EXIT INT TERM
 
 gh issue list --repo "$GITHUB_REPO" --state open --limit 100 \
-  --json number,title,body,labels,createdAt,author > "$issues_file" 2>/dev/null
+  --json number,title,body,labels,createdAt,author > "$issues_file" 2>/dev/null || true
 
 # An empty list is "[]", so count the issues instead of checking the file size
 if [ "$(jq 'length' "$issues_file" 2>/dev/null || echo 0)" -eq 0 ]; then

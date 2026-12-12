@@ -236,6 +236,17 @@ propose() {
   echo "$_file"
 }
 
+# --- First bytes ---
+# Cuts stdin to at most N bytes without leaving half a character at the end:
+# head counts bytes, and iconv -c drops a trailing partial UTF-8 sequence.
+# Used wherever text is capped (memory notes, notification summaries).
+#
+# Usage: first_bytes N < file
+
+first_bytes() {
+  head -c "$1" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true
+}
+
 # --- With timeout ---
 # Runs a command and kills it if it is still going after N seconds, since
 # macOS has no timeout(1). Returns the command's exit code (nonzero when it
@@ -326,7 +337,7 @@ with_timeout() {
 #   memory/MEMORY.md  what earlier runs taught. Written only by the dream
 #                     agent's shell code, never by a model directly.
 # They are read fresh at each run and cut at MACPILOT_USER_CAP and
-# MACPILOT_MEMORY_CAP characters, so a file that grew too large cannot bloat
+# MACPILOT_MEMORY_CAP bytes (see First bytes), so a file that grew too large cannot bloat
 # every prompt. Agents cannot change them: the sandbox makes the MacPilot
 # folder read-only.
 #
@@ -408,14 +419,14 @@ $prompt"
   if [ -s "$MACPILOT_MEMORY/USER.md" ]; then
     memory_text="## About the user
 
-$(head -c "$MACPILOT_USER_CAP" "$MACPILOT_MEMORY/USER.md")
+$(first_bytes "$MACPILOT_USER_CAP" < "$MACPILOT_MEMORY/USER.md")
 
 "
   fi
   if [ -s "$MACPILOT_MEMORY/MEMORY.md" ]; then
     memory_text="$memory_text## Memory from earlier runs
 
-$(head -c "$MACPILOT_MEMORY_CAP" "$MACPILOT_MEMORY/MEMORY.md")
+$(first_bytes "$MACPILOT_MEMORY_CAP" < "$MACPILOT_MEMORY/MEMORY.md")
 
 "
   fi
@@ -499,16 +510,10 @@ $prompt"
   set -- env -i HOME="$HOME" PATH="$PATH" \
     ${USER:+USER="$USER"} ${TMPDIR:+TMPDIR="$TMPDIR"} ${LANG:+LANG="$LANG"} "$@"
 
-  # Run the command with a timeout to prevent hangs
-  tmpfile="$(mktemp)"
-  trap 'rm -f "$tmpfile"' EXIT INT TERM
-
-  printf '%s' "$prompt" | with_timeout "$timeout" "$@" > "$tmpfile" 2>> "$log_file" \
+  # Run the command with a timeout to prevent hangs. No temp file and no
+  # trap, so a trap the calling script set stays in place.
+  result="$(printf '%s' "$prompt" | with_timeout "$timeout" "$@" 2>> "$log_file")" \
     && exit_code=0 || exit_code=$?
-
-  result="$(cat "$tmpfile")"
-  rm -f "$tmpfile"
-  trap - EXIT
 
   result_timestamp="$(date '+%Y-%m-%d %H:%M:%S')"
 
@@ -571,7 +576,7 @@ $prompt"
 
   # Notify (skip with --quiet for agents that send their own notification)
   if [ "$quiet" = false ]; then
-    short="$(printf '%s' "$text" | head -c 200)"
+    short="$(printf '%s' "$text" | first_bytes 200)"
     notify "MacPilot: $AGENT_NAME" "$short"
   fi
 

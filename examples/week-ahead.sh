@@ -24,7 +24,8 @@ from="$(date +%Y%m%d)"
 to="$(date -v+"$days"d +%Y%m%d)"
 report_file="$MACPILOT_REPORTS/week-ahead-$from.md"
 
-# One line per event: start | end | repeats | title | place.
+# One line per event: start | end | repeats | title | place. An occurrence of
+# a repeating event that was moved is its own entry, marked moved-from=<when>.
 # .ics folds long lines (a continuation starts with a space); unfold first.
 events_from_ics() {
   tr -d '\r' | awk '/^[ \t]/ { sub(/^[ \t]/, ""); line = line $0; next }
@@ -32,11 +33,12 @@ events_from_ics() {
                     END { print line }' |
   awk -v from="$from" -v to="$to" '
     function value(s) { sub(/^[^:]*:/, "", s); return s }
-    /^BEGIN:VEVENT/ { inside = 1; start = end = rule = title = place = except = ""; next }
+    /^BEGIN:VEVENT/ { inside = 1; start = end = rule = title = place = except = moved = ""; next }
     !inside { next }
     /^DTSTART/  { start = value($0) }
     /^DTEND/    { end = value($0) }
     /^RRULE/    { rule = value($0) }
+    /^RECURRENCE-ID/ { moved = value($0) }
     /^EXDATE/   { except = except (except == "" ? "" : ",") value($0) }
     /^SUMMARY/  { title = value($0) }
     /^LOCATION/ { place = value($0) }
@@ -48,24 +50,26 @@ events_from_ics() {
         # A repeating event counts unless it started later or has ended
         keep = (day <= to)
         if (match(rule, /UNTIL=[0-9]+/) && substr(rule, RSTART + 6, 8) < from) keep = 0
-      } else if (day >= from && day <= to) {
-        keep = 1
+      } else {
+        # A one-off counts if any part of it falls in the window
+        last = (end == "" ? day : substr(end, 1, 8))
+        keep = (day <= to && last >= from)
       }
       if (keep) {
         gsub(/\|/, "/", title); gsub(/\|/, "/", place)
-        print start " | " end " | " rule (except == "" ? "" : " except=" except) " | " title " | " place
+        print start " | " end " | " rule (except == "" ? "" : " except=" except) (moved == "" ? "" : "moved-from=" moved) " | " title " | " place
       }
     }'
 }
 
 events=""
-old_ifs="$IFS"; IFS=','; set -- $WEEK_AHEAD_ICS; IFS="$old_ifs"
+old_ifs="$IFS"; IFS=','; set -f; set -- $WEEK_AHEAD_ICS; set +f; IFS="$old_ifs"
 for source in "$@"; do
   source="$(printf '%s' "$source" | sed 's/^ *//; s/ *$//; s|^webcal://|https://|')"
   case "$source" in
-    https://*) ics="$(curl -sfL --max-time 30 "$source")" ;;
-    "~/"*)     ics="$(cat "$HOME/${source#\~/}" 2>/dev/null)" ;;
-    *)         ics="$(cat "$source" 2>/dev/null)" ;;
+    https://*) ics="$(curl -sfL --max-time 30 "$source" || true)" ;;
+    "~/"*)     ics="$(cat "$HOME/${source#\~/}" 2>/dev/null || true)" ;;
+    *)         ics="$(cat "$source" 2>/dev/null || true)" ;;
   esac
   if [ -z "$ics" ]; then
     # Never print the address: it is a secret

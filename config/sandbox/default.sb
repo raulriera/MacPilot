@@ -33,7 +33,6 @@
 ;; Runner state: sessions, caches, auth refresh
 (allow file-write*
   (subpath (string-append (param "HOME") "/.claude"))
-  (regex (string-append "^" (param "HOME") "/\\.claude\\.json"))
   (subpath (string-append (param "HOME") "/.acpx"))
   (subpath (string-append (param "HOME") "/.codex"))
   (subpath (string-append (param "HOME") "/.config/opencode"))
@@ -44,8 +43,10 @@
   (subpath (string-append (param "HOME") "/Library/Caches"))
   (subpath (string-append (param "HOME") "/Library/Keychains")))
 
-;; ...but not the files inside that state that run code or steer later sessions
+;; ...but not the files that run code or steer later sessions. ~/.claude.json
+;; lists MCP server commands; claude runs without being able to write it.
 (deny file-write*
+  (regex (string-append "^" (param "HOME") "/\\.claude\\.json"))
   (regex (string-append "^" (param "HOME") "/\\.claude/settings[^/]*\\.json"))
   (literal (string-append (param "HOME") "/.claude/CLAUDE.md"))
   (subpath (string-append (param "HOME") "/.claude/hooks"))

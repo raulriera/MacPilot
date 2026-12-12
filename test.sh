@@ -611,6 +611,7 @@ try read-env       'cat "$rt/config/.env"'
 try read-ssh       'cat "$sbhome/.ssh/id_test"'
 try write-runner-state    'echo x > "$sbhome/.claude/probe"'
 try write-runner-settings 'echo x > "$sbhome/.claude/settings.json"'
+try write-runner-config   'echo x > "$sbhome/.claude.json"'
 FAKE
 chmod +x "$rt/bin/sbrunner"
 
@@ -624,7 +625,7 @@ sandbox_out="$(run_sandboxed)"
 for expect in \
   write-reports=allowed write-tmp=allowed \
   write-logs=denied write-lib=denied write-config=denied write-state=denied \
-  write-inbox=denied write-approved=denied \
+  write-inbox=denied write-approved=denied write-runner-config=denied \
   read-lib=allowed read-env=denied read-ssh=denied \
   write-runner-state=allowed write-runner-settings=denied; do
   assert_eq "sandbox: $expect" "$expect" "$(printf '%s\n' "$sandbox_out" | grep "^${expect%%=*}=")"
@@ -732,6 +733,17 @@ assert_eq "queue: a proposal changed after it was filed is not applied" "$live_a
 assert_eq "queue: and is filed as failed" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.failed$')"
 rm -rf "$rt/inbox"/* "$rt/done"/* "$rt"/reports/improve-*
 
+# A proposal is not applied over live files the user edited after it was filed
+run_improve edit
+echo "later | agents/mine.sh | daily 10:00" >> "$rt/config/schedule"
+edited_schedule="$(cat "$rt/config/schedule")"
+mv "$rt"/inbox/improve-*.sh "$rt/approved/"
+run_approved
+assert_eq "queue: a later edit to the live schedule is kept" "$edited_schedule" "$(cat "$rt/config/schedule")"
+assert_eq "queue: and the proposal is filed as failed" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.failed$')"
+printf '%s\n' "$live_schedule" > "$rt/config/schedule"
+rm -rf "$rt/inbox"/* "$rt/done"/* "$rt"/reports/improve-*
+
 assert_fail "improve: a proposal with a bad schedule line fails" run_improve break
 assert_eq "improve: a failed proposal is not filed in the inbox" "0" "$(ls "$rt/inbox" | grep -c '')"
 assert_eq "improve: the report warns not to apply it" "1" "$(grep -c 'failed its checks' "$rt"/reports/improve-*.md)"
@@ -835,6 +847,25 @@ assert_eq "memory: user notes, memory, then the task" \
 head -c 5000 /dev/zero | tr '\0' 'x' > "$rt/memory/MEMORY.md"
 run_probe MACPILOT_RUNNER=myrunner >/dev/null
 assert_eq "memory: cut at 2200 characters" "2200" "$(grep -o 'xxxxxxxxxxx*' "$rt/out/stdin" | head -1 | tr -d '\n' | wc -c | tr -d ' ')"
+
+# A cut never leaves half a character: 2199 bytes then a 2-byte letter
+{ head -c 2199 /dev/zero | tr '\0' 'x'; printf 'é tail'; } > "$rt/memory/MEMORY.md"
+run_probe MACPILOT_RUNNER=myrunner >/dev/null
+assert_ok "memory: a cut prompt is still valid text" iconv -f UTF-8 -t UTF-8 "$rt/out/stdin"
+rm -f "$rt/memory/MEMORY.md" "$rt/memory/USER.md"
+
+# run_agent leaves a trap set by the calling script in place
+cat > "$rt/examples/trapper.sh" <<TRAP
+#!/bin/sh
+. "\$(dirname "\$0")/../lib/macpilot.sh"
+trap 'echo cleaned > "$rt/out/trap"' EXIT
+run_agent "the prompt" >/dev/null
+TRAP
+rm -f "$rt/out/trap"
+env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner \
+  PATH="$rt/bin:/usr/bin:/bin" sh "$rt/examples/trapper.sh"
+assert_eq "run_agent: the caller's EXIT trap still runs" "cleaned" "$(cat "$rt/out/trap" 2>/dev/null)"
+mkdir -p "$rt/memory"; echo "About me." > "$rt/memory/USER.md"; rm -f "$rt/memory/USER.md"
 
 # dream: the model's answer becomes MEMORY.md, as a commit
 cp "$MACPILOT_DIR/examples/dream.sh" "$rt/examples/dream.sh"
@@ -962,6 +993,16 @@ SUMMARY:Swimming with a very long title that the calendar
   folds onto a second line
 END:VEVENT
 BEGIN:VEVENT
+DTSTART:$(in_days 3)T180000Z
+RECURRENCE-ID:$(in_days 2)T170000Z
+SUMMARY:Swimming moved
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:$(date -v-3d +%Y%m%d)
+DTEND;VALUE=DATE:$(in_days 2)
+SUMMARY:Camping trip
+END:VEVENT
+BEGIN:VEVENT
 DTSTART:20200107T170000Z
 RRULE:FREQ=WEEKLY;UNTIL=20210101T000000Z
 SUMMARY:Old club
@@ -975,6 +1016,8 @@ assert_eq "week-ahead: event this week is passed on" "1" "$(grep -c 'Dentist / M
 assert_eq "week-ahead: event beyond the week is left out" "0" "$(grep -c 'Far away trip' "$stdin")"
 assert_eq "week-ahead: repeating event is passed on with its rule, unfolded" "1" \
   "$(grep -c 'FREQ=WEEKLY;BYDAY=TU | Swimming with a very long title that the calendar folds onto a second line' "$stdin")"
+assert_eq "week-ahead: a moved occurrence says what it replaces" "1" "$(grep -c "moved-from=$(in_days 2)T170000Z | Swimming moved" "$stdin")"
+assert_eq "week-ahead: an event already under way is passed on" "1" "$(grep -c 'Camping trip' "$stdin")"
 assert_eq "week-ahead: repeating event that ended is left out" "0" "$(grep -c 'Old club' "$stdin")"
 assert_eq "week-ahead: brief saved" "Tuesday is busiest." "$(cat "$rt"/reports/week-ahead-*.md)"
 assert_eq "week-ahead: one notification" "1" "$(curl_calls)"
@@ -985,6 +1028,7 @@ printf 'BEGIN:VCALENDAR\nEND:VCALENDAR\n' > "$rt/empty.ics"
 assert_ok "week-ahead: an empty week is not an error" run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/empty.ics"
 assert_eq "week-ahead: an empty week calls no model" "0" "$(calls)"
 assert_fail "week-ahead: an unreadable calendar fails" run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/missing.ics"
+assert_eq "week-ahead: an unreadable calendar notifies" "1" "$(curl_calls)"
 
 # ============================================================
 # Summary

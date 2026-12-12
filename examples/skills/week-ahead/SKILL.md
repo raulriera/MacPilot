@@ -11,6 +11,8 @@ Reading the events:
 
 - `start` and `end` are `YYYYMMDD` for all-day events or `YYYYMMDDTHHMMSS` for timed ones. A time ending in `Z` is UTC: convert it to Time zone.
 - `repeats` is empty for a one-off event. Otherwise it is the event's repeat rule (for example `FREQ=WEEKLY;BYDAY=TU,TH`), and `start` is its first occurrence, which may be long ago. Work out which days between From and To it lands on. Leave it out if it lands on none, or if a date after `except=` matches.
+- `repeats` starting with `moved-from=` marks one occurrence of a repeating event that was moved: list it at its own `start`, and do not also list the same-titled repeating event at the moved-from date and time.
+- An event whose `start` is before From is already under way: list it on each day it covers up to its `end`.
 
 Your whole answer is saved as the brief and its first line is sent as a notification, so output ONLY the brief: plain markdown, no preamble. Use no tools.
 
