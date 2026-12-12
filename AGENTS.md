@@ -51,7 +51,7 @@ An agent is a script, a skill, and a schedule line.
 
 **Skill** (`skills/<name>/SKILL.md` next to the script): the prompt, as an Agent Skills file with `name` and `description` front matter. `run_agent --skill <name>` puts its text into the prompt, followed by the run's inputs.
 
-**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` or `hourly :MM [H-H]`. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
+**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM`, `hourly :MM [H-H]` or `every Nm [H-H]`. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
 
 ```sh
 run_agent "Issues file: $issues_file
@@ -72,7 +72,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does).
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling).
 
 ## Runner
 
@@ -97,6 +97,19 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The sandbox keeps `ledger/` read-only for the model.
 
 A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
+
+## Polling
+
+An agent reacts to the outside world by looking often, not by running a server: schedule it `every 5m`, look in shell, and call the model only when something changed. For a command's output use `seen_before` and `mark_seen`. For a URL use `fetch_changed`, which returns 0 (new, body on stdout), 3 (unchanged) or 1 (failed):
+
+```sh
+page="$(fetch_changed feed "$FEED_URL")" && status=0 || status=$?
+case "$status" in 0) ;; 3) exit 0 ;; *) exit 1 ;; esac
+run_agent "..." --skill my-feed --sandbox default
+mark_fetched feed
+```
+
+Mark only after the work is done, so a failed run is tried again. Do not `notify` at every failed poll: a Mac that is offline would use up the day's notifications (`triage-github` says it once a day). A URL can be a secret, so never print it. Do not skip a run whose output is due anyway, such as a weekly summary: `digest` and `week-ahead` always run.
 
 ## Approval queue
 
@@ -143,6 +156,7 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 | Memory injection, `dream`, ledger, `seen_before` | 13 |
 | `brief`, `checkin` | 14 |
 | `week-ahead` | 15 |
+| `fetch_changed`, `triage-github` | 17 |
 
 ## Releases
 

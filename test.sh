@@ -192,9 +192,11 @@ write_schedule \
   "weekly  | agents/a.sh | weekly mon,thu 08:00" \
   "checkin | agents/a.sh | hourly :00,:30 8-9" \
   "pulse   | agents/a.sh | hourly :15" \
-  "twice   | agents/a.sh | daily 08:00,20:30"
+  "twice   | agents/a.sh | daily 08:00,20:30" \
+  "poll    | agents/a.sh | every 20m" \
+  "polled  | agents/a.sh | every 30m 8-9"
 
-assert_eq "labels listed in order, comments skipped" "nightly weekly checkin pulse twice" "$(sched labels | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "labels listed in order, comments skipped" "nightly weekly checkin pulse twice poll polled" "$(sched labels | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "label becomes the launchd label" "com.macpilot.nightly" "$(plist_text nightly Label)"
 assert_eq "script path is absolute" "[\"$sd/agents/a.sh\"]" "$(plist_value nightly ProgramArguments)"
 assert_eq "log path uses the label" "$sd/logs/nightly.out" "$(plist_text nightly StandardOutPath)"
@@ -208,7 +210,10 @@ assert_eq "hourly within hours" \
   '[{"Hour":8,"Minute":0},{"Hour":9,"Minute":0},{"Hour":8,"Minute":30},{"Hour":9,"Minute":30}]' \
   "$(plist_value checkin StartCalendarInterval)"
 assert_eq "hourly, every hour" '{"Minute":15}' "$(plist_value pulse StartCalendarInterval)"
-for label in nightly weekly checkin pulse twice; do
+assert_eq "every 20 minutes" '[{"Minute":0},{"Minute":20},{"Minute":40}]' "$(plist_value poll StartCalendarInterval)"
+assert_eq "every 30 minutes within hours is the same as hourly :00,:30" \
+  "$(plist_value checkin StartCalendarInterval)" "$(plist_value polled StartCalendarInterval)"
+for label in nightly weekly checkin pulse twice poll polled; do
   sched plist "$label" > "$sd/out.plist"
   assert_ok "plutil -lint $label" plutil -lint "$sd/out.plist"
 done
@@ -222,6 +227,12 @@ for bad in \
   "x | agents/a.sh | hourly 30" \
   "x | agents/a.sh | hourly :30 18-8" \
   "x | agents/a.sh | every 5 minutes" \
+  "x | agents/a.sh | every" \
+  "x | agents/a.sh | every 0m" \
+  "x | agents/a.sh | every 7m" \
+  "x | agents/a.sh | every 60m" \
+  "x | agents/a.sh | every 5m 18-8" \
+  "x | agents/a.sh | every 5m 8-9 extra" \
   "x | agents/a.sh" \
   "x | agents/missing.sh | daily 08:00" \
   "x | agents/a.sh | daily 08:00 | NOT A PAIR" \
@@ -1074,6 +1085,170 @@ assert_ok "week-ahead: an empty week is not an error" run_example week-ahead.sh 
 assert_eq "week-ahead: an empty week calls no model" "0" "$(calls)"
 assert_fail "week-ahead: an unreadable calendar fails" run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/missing.ics"
 assert_eq "week-ahead: an unreadable calendar notifies" "1" "$(curl_calls)"
+
+# ============================================================
+# 17. Polling: a fetch that says whether anything changed
+# ============================================================
+echo "--- Polling ---"
+
+# A fake curl that acts as the server: $srv/body, $srv/etag and $srv/modified
+# are the page, and $srv/fail is an HTTP error status to answer with ("000"
+# for no connection). It answers 304 when sent back the validator it gave,
+# and puts a redirect's headers first, as curl -L does.
+srv="$rt/server"
+mkdir -p "$srv" "$rt/netbin"
+cat > "$rt/netbin/curl" <<FAKE
+#!/bin/sh
+srv="$srv"
+FAKE
+cat >> "$rt/netbin/curl" <<'FAKE'
+printf '%s\n' "$@" > "$srv/argv"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -D) headers="$2"; shift ;;
+    -H) case "$2" in
+          "If-None-Match: "*)     match="${2#*: }" ;;
+          "If-Modified-Since: "*) since="${2#*: }" ;;
+        esac
+        shift ;;
+  esac
+  shift
+done
+if [ -e "$srv/fail" ]; then
+  printf '%s' "$(cat "$srv/fail")"
+  [ "$(cat "$srv/fail")" = 000 ] && exit 3
+  exit 22
+fi
+etag="$(cat "$srv/etag" 2>/dev/null)"
+modified="$(cat "$srv/modified" 2>/dev/null)"
+status=200
+[ -n "$match$since" ] && [ "$match" = "$etag" ] && [ "$since" = "$modified" ] && status=304
+{
+  printf 'HTTP/1.1 302 Found\r\nETag: "redirect"\r\nLocation: /page\r\n\r\n'
+  printf 'HTTP/2 %s\r\n' "$status"
+  [ -z "$etag" ] || printf 'etag: %s\r\n' "$etag"
+  [ -z "$modified" ] || printf 'Last-Modified: %s\r\n' "$modified"
+  printf '\r\n'
+} > "$headers"
+[ "$status" = 304 ] || [ ! -s "$srv/body" ] || cat "$srv/body" > "$out"
+printf '%s' "$status"
+FAKE
+chmod +x "$rt/netbin/curl"
+
+cat > "$rt/agents/poller.sh" <<'POLLER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+case "$1" in
+  mark) mark_fetched "${2:-feed}" ;;
+  bare) shift; fetch_changed "$@" ;;
+  *)    page="$(fetch_changed "$@")" && status=0 || status=$?
+        echo "$status:$page" ;;
+esac
+POLLER
+secret_url="https://calendar.example.com/private-s3cr3t/basic.ics"
+poller() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false ${poller_label:+MACPILOT_AGENT_NAME="$poller_label"} \
+    PATH="$rt/netbin:$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    sh "$rt/agents/poller.sh" "$@" 2>>"$rt/logs/poller.err"
+}
+poll() { poller feed "$secret_url" "$@"; }
+sent() { grep -c "^$1" "$srv/argv"; }
+new_server() { rm -rf "$srv"/*; reset_runs; printf 'one\n' > "$srv/body"; }
+
+# ETag
+new_server
+echo '"v1"' > "$srv/etag"
+assert_eq "fetch: the first time is new" "0:one" "$(poll)"
+assert_eq "fetch: nothing to send back the first time" "0" "$(sent If-)"
+assert_eq "fetch: has a time limit" "1" "$(sent --max-time)"
+assert_eq "fetch: not marked, so still new" "0:one" "$(poll)"
+assert_eq "fetch: not marked, no validator sent" "0" "$(sent If-)"
+poller mark
+assert_eq "fetch: marked, unchanged" "3:" "$(poll)"
+assert_eq "fetch: the ETag is sent back, not the redirect's" "1" "$(sent 'If-None-Match: "v1"$')"
+printf 'two\n' > "$srv/body"; echo '"v2"' > "$srv/etag"
+assert_eq "fetch: a changed page is new" "0:two" "$(poll)"
+poll >/dev/null
+assert_eq "fetch: not marked, the old validator is kept" "1" "$(sent 'If-None-Match: "v1"$')"
+assert_eq "fetch: kept per name" "0:two" "$(poller other "$secret_url")"
+poller_label=another
+assert_eq "fetch: kept per agent" "0:two" "$(poll)"
+poller_label=""
+poll >/dev/null; poller mark
+
+# An error is neither new nor unchanged, and forgets nothing
+for fail in 500 404 000; do
+  echo "$fail" > "$srv/fail"
+  assert_eq "fetch: status $fail is a failure" "1:" "$(poll)"
+  poller bare feed "$secret_url" >/dev/null
+  assert_eq "fetch: status $fail is a failure under set -e" "1" "$?"
+done
+poller mark
+rm -f "$srv/fail"
+assert_eq "fetch: still unchanged after an error" "3:" "$(poll)"
+assert_ok "fetch: the failure names the fetch" grep -q 'Could not fetch feed (HTTP status 500' "$rt/logs/poller.err"
+printf 'three\n' > "$srv/body"; echo '"v3"' > "$srv/etag"
+poll >/dev/null
+echo 500 > "$srv/fail"; poll >/dev/null; poller mark; rm -f "$srv/fail"
+assert_eq "fetch: marking after a failure does not skip a page never handled" "0:three" "$(poll)"
+poller mark
+
+# Another address or other options: the old validators do not apply
+assert_eq "fetch: another address, same body: unchanged" "3:" "$(poller feed https://example.com/b)"
+assert_eq "fetch: another address: no validator sent" "0" "$(sent If-)"
+assert_eq "fetch: options reach curl" "1" "$(poll -A MacPilot >/dev/null; sent MacPilot)"
+assert_eq "fetch: a bad name is a failure" "1:" "$(poller ../feed "$secret_url")"
+
+# Last-Modified only
+new_server
+echo 'Sat, 12 Dec 2026 10:00:00 GMT' > "$srv/modified"
+poll >/dev/null; poller mark
+assert_eq "fetch: Last-Modified, unchanged" "3:" "$(poll)"
+assert_eq "fetch: Last-Modified is sent back" "1" "$(sent 'If-Modified-Since: Sat, 12 Dec 2026 10:00:00 GMT$')"
+
+# No validators: the body is compared
+new_server
+assert_eq "fetch: no validators, new" "0:one" "$(poll)"
+assert_eq "fetch: no validators, not marked, still new" "0:one" "$(poll)"
+poller mark
+assert_eq "fetch: no validators, unchanged" "3:" "$(poll)"
+printf 'two\n' > "$srv/body"
+assert_eq "fetch: no validators, changed" "0:two" "$(poll)"
+: > "$srv/body"
+assert_eq "fetch: an empty page is new, not a failure" "0:" "$(poll)"
+
+assert_eq "fetch: no log or state file holds the address" "" "$(grep -rl 's3cr3t' "$rt/logs" "$rt/state")"
+assert_eq "fetch: no page left behind" "" "$(ls "$rt/state" | grep '@body\|@headers')"
+
+# triage-github: the model sees the issues only when they changed
+cp "$MACPILOT_DIR/examples/triage-github.sh" "$rt/examples/"
+cat > "$rt/bin/gh" <<FAKE
+#!/bin/sh
+case "\$1" in
+  auth)  exit 0 ;;
+  issue) [ ! -e "$srv/fail" ] && cat "$srv/issues" ;;
+esac
+FAKE
+chmod +x "$rt/bin/gh"
+triage() { run_example triage-github.sh GITHUB_REPO=owner/repo "$@"; }
+new_server
+echo '[{"number":1,"title":"Crash"}]' > "$srv/issues"
+assert_fail "triage: a failed run fails" triage MACPILOT_RUNNER=false
+assert_ok "triage: tried again after a failed run" triage
+assert_eq "triage: tried again, the model is called" "1" "$(calls)"
+triage
+assert_eq "triage: same issues, no second call" "1" "$(calls)"
+echo '[{"number":2,"title":"Slow"},{"number":1,"title":"Crash"}]' > "$srv/issues"
+triage
+assert_eq "triage: a new issue calls the model again" "2" "$(calls)"
+rm -f "$rt/out/curl"; touch "$srv/fail"
+assert_fail "triage: a failed fetch fails" triage
+assert_fail "triage: a failed fetch is not remembered as seen" triage
+assert_eq "triage: failed fetches notify once and call no model" "1 2" "$(curl_calls) $(calls)"
+rm -f "$srv/fail" "$rt/out/curl"; echo '[]' > "$srv/issues"
+triage; triage
+assert_eq "triage: no open issues is said once, with no model" "1 2" "$(curl_calls) $(calls)"
 
 # ============================================================
 # Summary
