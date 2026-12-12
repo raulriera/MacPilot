@@ -339,6 +339,7 @@ LINES
     [ -n "${2:-}" ] || die "usage: schedule.sh run <label>"
     export_job=1
     load_job "$2"
+    [ -x "$MACPILOT_DIR/$script" ] || die "$2: $script cannot be run: chmod +x $script"
     export MACPILOT_AGENT_NAME="$2"
     exec "$MACPILOT_DIR/$script"
     ;;

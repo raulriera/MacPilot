@@ -1835,9 +1835,14 @@ assert_eq "status: a job that never ran, not installed" "1" "$(printf '%s\n' "$o
 assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | grep -c '^sweep  *every 30m ')"
 mkdir -p "$mc/logs"
 printf '%s\n' "[2026-12-11 07:30:02] OK (turns: 1/10)" "answer" "---" "[2026-12-12 07:30:09] FAILED (exit 1)" > "$mc/logs/hello.log"
-macpilot sh "$mc/lib/schedule.sh" plist hello > /dev/null 2>&1 || true
 env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/lib/schedule.sh" plist hello > "$mc/home/Library/LaunchAgents/com.macpilot.hello.plist"
+touch -t 202612120730.09 "$mc/logs/hello.log"
 assert_eq "status: the last result and its time, once installed" "1" "$(macpilot | grep -c '^hello  *daily 07:30  *2026-12-12 07:30  *FAILED$')"
+# A later run that skipped the model: launchd kept its output, the log has nothing new
+echo "Unchanged since the last check-in." > "$mc/logs/hello.out"; touch -t 202612131015.00 "$mc/logs/hello.out"
+assert_eq "status: a run that skipped the model is still the last run" "1" \
+  "$(macpilot | grep -c '^hello  *daily 07:30  *2026-12-13 10:15  *FAILED on 2026-12-12$')"
+rm -f "$mc/logs/hello.out"
 mkdir -p "$mc/inbox"; printf '#!/bin/sh\n# MacPilot proposal from improve, 2026-12-12 05:00\n# Apply the proposed changes\ntouch "%s/applied"\n' "$mc" > "$mc/inbox/improve-1.sh"
 assert_eq "status: counts what is waiting" "1" "$(macpilot | grep -c '^Proposals waiting: 1 ')"
 
@@ -1861,8 +1866,16 @@ ln -s "$mc/bin/macpilot" "$mc/fakebin/macpilot"
 assert_eq "works when called through a link" "ran as hello with good morning" \
   "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" "$mc/fakebin/macpilot" run hello 2>/dev/null)"
 printf 'one\ntwo\nthree\n' > "$mc/logs/sweep.log"
+echo "printed by the script" > "$mc/logs/sweep.out"
+assert_eq "logs: what the script printed is shown too" "1" \
+  "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" logs sweep | grep -c '^printed by the script$')"
+rm -f "$mc/logs/sweep.out"
+chmod -x "$mc/agents/hello.sh"
+assert_eq "run: a script that cannot be run says how to fix it" "1" \
+  "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" run hello 2>&1 | grep -c 'chmod +x agents/hello.sh')"
+chmod +x "$mc/agents/hello.sh"
 assert_eq "logs: the end of the job's log" "two three" \
-  "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" logs sweep 2 | tr '\n' ' ' | sed 's/ $//')"
+  "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" logs sweep 2 | sed -n '2,3p' | tr '\n' ' ' | sed 's/ $//')"
 
 # The inbox
 cmd() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=myrunner sh "$mc/bin/macpilot" "$@"; }
@@ -1875,13 +1888,17 @@ assert_eq "approve: refused, so still in the inbox" "1" "$(ls "$mc/inbox" | grep
 script -q /dev/null env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" approve improve-1 < /dev/null >/dev/null 2>&1 || true
 assert_eq "approve: from a terminal, moved to approved/ and not run" "1 no" \
   "$(ls "$mc/approved" | grep -c '^improve-1.sh$') $([ -e "$mc/applied" ] && echo yes || echo no)"
-mv "$mc/approved/improve-1.sh" "$mc/inbox/"
+cp "$mc/approved/improve-1.sh" "$mc/inbox/"
+script -q /dev/null env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" approve improve-1 < /dev/null >/dev/null 2>&1 || true
+assert_eq "approve: never replaces one already approved" "1" "$(ls "$mc/inbox" | grep -c '^improve-1.sh$')"
+rm -f "$mc/approved/improve-1.sh"
 cmd reject improve-1 >/dev/null
 assert_eq "reject: out of the inbox, kept in done/ unrun" "0 1 no" \
   "$(ls "$mc/inbox" | wc -l | tr -d ' ') $(ls "$mc/done" | grep -c 'improve-1.sh.rejected$') $([ -e "$mc/applied" ] && echo yes || echo no)"
 assert_eq "inbox: empty says so" "Nothing is waiting." "$(cmd inbox)"
 
 # new
+printf 'hello | agents/hello.sh | daily 07:30 | GREETING=good morning\nsweep | lib/run-approved.sh | every 30m' > "$mc/config/schedule"
 cmd new week-notes >/dev/null
 assert_ok "new: the script is valid shell" sh -n "$mc/agents/week-notes.sh"
 assert_ok "new: the script can be run" test -x "$mc/agents/week-notes.sh"

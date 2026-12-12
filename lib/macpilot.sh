@@ -607,6 +607,18 @@ mark_fetched() {
   mv "$(seen_file "$1@new.$$")" "$(seen_file "$1")"
 }
 
+# --- Is hex64 ---
+# Succeeds when TEXT is 64 lowercase hex characters: a SHA-256 hash, or a
+# secret of that size, which is the shape DROP_SECRET must have (see
+# lib/run-dropped.sh).
+#
+# Usage: is_hex64 TEXT
+
+is_hex64() {
+  case "$1" in *[!0-9a-f]*) return 1 ;; esac
+  [ "${#1}" -eq 64 ]
+}
+
 # --- With timeout ---
 # Runs a command and kills it if it is still going after N seconds, since
 # macOS has no timeout(1). Returns the command's exit code (nonzero when it

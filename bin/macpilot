@@ -22,9 +22,11 @@
 # is how STOP is removed): see Kill switch in lib/macpilot.sh. A job it runs
 # is an agent like any other and does stop.
 #
-# approve refuses to work unless a person is at a terminal, so no scheduled
-# job and no model can approve a proposal through it. The sandbox denies the
-# model writes to approved/ in any case.
+# approve refuses to work unless its input is a terminal, so no scheduled job
+# can approve a proposal through it, and the sandbox denies the model writes
+# to approved/ in any case. It cannot tell you from a script you started in
+# your terminal with "macpilot run": the rule that agents never call this
+# command (AGENTS.md) is what covers that.
 #
 # The banner is the one in README.md, read from there.
 
@@ -71,21 +73,39 @@ proposal() {
   echo "$_file"
 }
 
-# last_run LABEL — prints "when|result" from the job's log
+# last_run LABEL — prints "when|result". When is the last time anything was
+# written for the job: its own log, or what launchd kept of its output
+# (.out, .err), so a run that skipped the model still counts. Result is the
+# last outcome its log records, with its date when that was an earlier run.
 last_run() {
-  _line="$(grep -E '^\[[0-9-]{10} [0-9:]{8}\] (OK|FAILED|STOP file)' "$MACPILOT_LOGS/$1.log" 2>/dev/null | tail -1)"
-  if [ -n "$_line" ]; then
-    case "$_line" in
-      *"] OK"*)     _result="ok" ;;
-      *"] FAILED"*) _result="FAILED" ;;
-      *)            _result="held by STOP" ;;
-    esac
-    echo "$(printf '%s' "$_line" | cut -c 2-17)|$_result"
-  elif [ -f "$MACPILOT_LOGS/$1.out" ]; then
-    echo "$(date -r "$MACPILOT_LOGS/$1.out" '+%Y-%m-%d %H:%M')|ran"
-  else
+  _newest="$(ls -t "$MACPILOT_LOGS/$1.log" "$MACPILOT_LOGS/$1.out" "$MACPILOT_LOGS/$1.err" 2>/dev/null | head -1)"
+  if [ -z "$_newest" ]; then
     echo "never|-"
+    return 0
   fi
+  _when="$(date -r "$_newest" '+%Y-%m-%d %H:%M')"
+  _line="$(grep -E '^\[[0-9-]{10} [0-9:]{8}\] (OK|FAILED|STOP file)' "$MACPILOT_LOGS/$1.log" 2>/dev/null | tail -1)"
+  case "$_line" in
+    "")           _result="ran" ;;
+    *"] OK"*)     _result="ok" ;;
+    *"] FAILED"*) _result="FAILED" ;;
+    *)            _result="held by STOP" ;;
+  esac
+  # An outcome from before the last run is marked with its own day
+  case "$_line" in
+    ""|"[$(printf '%s' "$_when" | cut -c 1-10) "*) ;;
+    *) _result="$_result on $(printf '%s' "$_line" | cut -c 2-11)" ;;
+  esac
+  echo "$_when|$_result"
+}
+
+# show_log LABEL KIND LINES TITLE — the end of one of the job's log files
+show_log() {
+  [ -s "$MACPILOT_LOGS/$1.$2" ] || return 0
+  echo "--- $4 (logs/$1.$2) ---"
+  tail -n "$3" "$MACPILOT_LOGS/$1.$2"
+  echo ""
+  shown=true
 }
 
 status() {
@@ -135,6 +155,8 @@ inbox() {
 approve() {
   _file="$(proposal "${1:-}")" || exit 1
   [ -t 0 ] || die "approve works only from a terminal, with you at it"
+  [ ! -e "$MACPILOT_APPROVED/$(basename "$_file")" ] ||
+    die "a proposal of that name is already approved and has not run yet: run lib/run-approved.sh first"
   mv "$_file" "$MACPILOT_APPROVED/"
   echo "Approved $(basename "$_file" .sh)."
   if schedule jobs 2>/dev/null | grep -q '|lib/run-approved.sh|'; then
@@ -200,6 +222,8 @@ SKILL
   _line="$_name | agents/$_name.sh | daily 09:00"
   echo "Created agents/$_name.sh and agents/skills/$_name/SKILL.md."
   if [ -f "$MACPILOT_DIR/config/schedule" ]; then
+    # A last line without a line break would otherwise swallow the new one
+    [ -z "$(tail -c 1 "$MACPILOT_DIR/config/schedule")" ] || echo "" >> "$MACPILOT_DIR/config/schedule"
     printf '# %s\n' "$_line" >> "$MACPILOT_DIR/config/schedule"
     echo "Added to config/schedule, commented out: $_line"
   else
@@ -267,10 +291,7 @@ doctor() {
   if [ -n "${DROP_FOLDER:-}" ]; then
     echo "Drop folder"
     if ls "$DROP_FOLDER" >/dev/null 2>&1; then ok "the folder can be read"; else fix "DROP_FOLDER is missing or macOS does not let this read it (see Drop folder in README.md)"; fi
-    case "$DROP_SECRET" in
-      *[!0-9a-f]*) fix "DROP_SECRET must be 64 lowercase hex characters: openssl rand -hex 32" ;;
-      *) if [ "${#DROP_SECRET}" -eq 64 ]; then ok "DROP_SECRET has the right shape"; else fix "DROP_SECRET must be 64 lowercase hex characters: openssl rand -hex 32"; fi ;;
-    esac
+    if is_hex64 "$DROP_SECRET"; then ok "DROP_SECRET has the right shape"; else fix "DROP_SECRET must be 64 lowercase hex characters: openssl rand -hex 32"; fi
     if [ -n "${DROP_ALLOW:-}" ]; then ok "a file may start: $DROP_ALLOW"; else note "DROP_ALLOW is empty: no file can start anything"; fi
   fi
 
@@ -306,12 +327,11 @@ case "${1:-status}" in
   logs)
     need_label "${2:-}"
     case "${3:-40}" in *[!0-9]*) die "how many lines? Give a number" ;; esac
-    if [ -s "$MACPILOT_LOGS/$2.log" ]; then tail -n "${3:-40}" "$MACPILOT_LOGS/$2.log"; else echo "No log yet for $2."; fi
-    if [ -s "$MACPILOT_LOGS/$2.err" ]; then
-      echo ""
-      echo "--- errors (logs/$2.err) ---"
-      tail -n "${3:-40}" "$MACPILOT_LOGS/$2.err"
-    fi
+    shown=false
+    show_log "$2" log "${3:-40}" "what the agent logged"
+    show_log "$2" out "${3:-40}" "what its script printed"
+    show_log "$2" err "${3:-40}" "errors"
+    [ "$shown" = true ] || echo "No log yet for $2."
     ;;
   inbox)   inbox ;;
   show)    _file="$(proposal "${2:-}")" || exit 1; cat "$_file" ;;

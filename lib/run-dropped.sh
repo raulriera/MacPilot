@@ -100,12 +100,6 @@ setup_error() {
   exit 1
 }
 
-# is_hex64 TEXT — a SHA-256 hash, or a secret of that size
-is_hex64() {
-  case "$1" in *[!0-9a-f]*) return 1 ;; esac
-  [ "${#1}" -eq 64 ]
-}
-
 # signed TEXT — one step of the signature. printf is built into the shell and
 # the library does not export DROP_SECRET, so the secret never appears in a
 # list of processes.
