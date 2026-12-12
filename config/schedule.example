@@ -5,6 +5,7 @@
 #
 # when:  daily HH:MM            weekly DAY HH:MM            hourly :MM [H-H]
 #        (DAY is sun mon tue wed thu fri sat; lists like mon,thu or 08:00,20:00 work)
+#        watch PATH             (when the folder PATH changes)
 #
 # The label names the job, its logs and its notifications, so one script can
 # serve several projects under different labels. Variables go one per field;
@@ -26,3 +27,5 @@ rotate-logs        | lib/rotate-logs.sh             | weekly sun 03:00
 approved           | lib/run-approved.sh            | hourly :00,:05,:10,:15,:20,:25,:30,:35,:40,:45,:50,:55
 brief              | examples/brief.sh              | daily 07:30
 checkin-myapp      | examples/checkin.sh            | hourly :00,:30 8-18 | CHECKIN_COMMAND=git -C ~/Developer/MyApp status --short | CHECKIN_FOCUS=Uncommitted work left overnight
+drop               | lib/run-dropped.sh             | watch ~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot | DROP_FOLDER=~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot
+ask                | examples/ask.sh                | hourly :20,:50

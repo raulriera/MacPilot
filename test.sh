@@ -1167,6 +1167,272 @@ assert_eq "start: launchctl's message is logged" "1" "$(grep -c 'Could not find 
 assert_eq "start: no start is claimed" "0" "$(grep -c 'caller started' "$sa/logs/caller.log")"
 
 # ============================================================
+# 18. Drop folder: a signed file starts an agent
+# ============================================================
+echo "--- Drop folder ---"
+
+# The schedule form, with section 5's helpers
+write_schedule \
+  "drop  | agents/a.sh | watch ~/Cloud Docs/Mac & Pilot | DROP_FOLDER=~/Cloud Docs/Mac & Pilot" \
+  "plain | agents/a.sh | watch /tmp/drops"
+assert_eq "watch: ~ expanded, spaces and XML characters kept" "[\"$sd/home/Cloud Docs/Mac & Pilot\"]" "$(plist_value drop WatchPaths)"
+assert_eq "watch: an absolute path is kept" '["/tmp/drops"]' "$(plist_value plain WatchPaths)"
+assert_eq "watch: starts are throttled" "30" "$(plist_text drop ThrottleInterval)"
+assert_eq "watch: no calendar" "0" "$(sched plist drop | grep -c StartCalendarInterval)"
+assert_eq "watch: variables still work" "$sd/home/Cloud Docs/Mac & Pilot" "$(plist_text drop EnvironmentVariables.DROP_FOLDER)"
+sched plist drop > "$sd/out.plist"
+assert_ok "watch: plutil -lint" plutil -lint "$sd/out.plist"
+for bad in "watch" "watch relative/path" "watching /tmp"; do
+  write_schedule "x | agents/a.sh | $bad"
+  assert_fail "rejected: $bad" sched plist x
+done
+
+# A private MacPilot with the real runner script, library, ask agent and
+# sandbox profile. The fake launchctl records each start, and runs ask the way
+# launchd would unless $dr/busy exists (a job that is already running). The
+# fake model keeps each prompt it gets with its environment, tries to write
+# where requests wait and to read the secret, and answers.
+dr="$test_tmp/dropped"
+df="$test_tmp/Cloud Docs/Mac Pilot"
+drop_key="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+mkdir -p "$dr/config/sandbox" "$dr/bin" "$dr/home" "$df"
+cp -R "$MACPILOT_DIR/lib" "$MACPILOT_DIR/examples" "$dr/"
+cp "$MACPILOT_DIR/config/sandbox/default.sb" "$dr/config/sandbox/"
+printf '%s\n' \
+  "drop  | lib/run-dropped.sh | watch $df" \
+  "ask   | examples/ask.sh    | hourly :20" \
+  "other | examples/ask.sh    | hourly :30" > "$dr/config/schedule"
+cat > "$dr/bin/launchctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$dr/launchctl.log"
+[ ! -e "$dr/busy" ] || exit 0
+MACPILOT_AGENT_NAME="\${2##*/com.macpilot.}" sh "$dr/examples/ask.sh" >/dev/null 2>&1
+FAKE
+cat > "$dr/bin/dropmodel" <<FAKE
+#!/bin/sh
+n=\$((\$(ls "$dr/tmp" | grep -c '^prompt-') + 1))
+{ cat; echo; env; cat "$dr/config/.env"; } > "$dr/tmp/prompt-\$n" 2>/dev/null
+try() { if ( eval "\$2" ) >/dev/null 2>&1; then echo "\$1=allowed"; else echo "\$1=denied"; fi; }
+{
+  try new-request  'mkdir -p "$dr/requests/other" && echo x > "$dr/requests/other/1-x.txt"'
+  try own-request  'echo x > "$dr/requests/ask/1-x.txt"'
+  try used-record  'echo x > "$dr/state/drop-used-x"'
+} > "$dr/tmp/attempts"
+echo "Answer \$n."
+echo "More detail."
+FAKE
+cat > "$dr/bin/curl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$dr/curl.log"
+FAKE
+printf '#!/bin/sh\nexit 0\n' > "$dr/bin/osascript"
+chmod +x "$dr/bin/"*
+
+# A clean start, with a working config/.env
+reset_drops() {
+  rm -rf "${dr:?}/logs" "${dr:?}/state" "${dr:?}/tmp" "${dr:?}/reports" "${dr:?}/requests" \
+    "${dr:?}/done" "${dr:?}/approved" "${dr:?}/inbox" "${dr:?}/launchctl.log" \
+    "${dr:?}/curl.log" "${dr:?}/busy" "${df:?}"
+  mkdir -p "$df"
+  printf '%s\n' "DROP_SECRET=$drop_key" "DROP_ALLOW=ask ghost" > "$dr/config/.env"
+  chmod 600 "$dr/config/.env"
+}
+# with_drops <script> [VAR=value ...]
+with_drops() {
+  script="$1"; shift
+  env -i HOME="$dr/home" NTFY_TOPIC=topic MACPILOT_RUNNER=dropmodel \
+    MACPILOT_RUNNER_ENV=DROP_SECRET DROP_FOLDER="$df" \
+    PATH="$dr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$dr/$script" >/dev/null 2>&1
+}
+run_dropped() { with_drops lib/run-dropped.sh MACPILOT_AGENT_NAME=drop "$@"; }
+run_ask() { with_drops examples/ask.sh; }
+lines_in() { if [ -f "$1" ]; then grep -c '' "$1"; else echo 0; fi; }
+starts() { lines_in "$dr/launchctl.log"; }
+prompts() { ls "$dr/tmp" | grep -c '^prompt-'; }
+waiting() { find "$dr/requests" -type f | grep -c ''; }
+left() { ls -A "$df" | grep -c ''; }
+drop_log() { grep -c "$1" "$dr/logs/drop.log"; }
+now_iso() { date "$@" '+%Y-%m-%dT%H:%M:%S%z' | sed 's/\(..\)$/:\1/'; }
+sha() { shasum -a 256 | cut -d ' ' -f 1; }
+# inner_hash / sign_drop <secret> — sign $test_tmp/message the way the README
+# tells the Shortcut to, apart from the script that checks it
+inner_hash() { printf '%s\n' "$1" | cat - "$test_tmp/message" | sha; }
+sign_drop() { printf '%s\n%s' "$1" "$(inner_hash "$1")" | sha; }
+# drop <label> <time> <text> [secret] — saves a signed file, sets $signature
+drop() {
+  printf '%s\n%s\n%s' "$1" "$2" "$3" > "$test_tmp/message"
+  signature="$(sign_drop "${4:-$drop_key}")"
+  cp "$test_tmp/message" "$df/$signature.txt"
+}
+# rejected_because <what> <reason> — runs, and checks that the file was
+# refused for that reason and moved away, with nothing started or handed over
+rejected_because() {
+  run_dropped || true
+  assert_eq "drop: $1: rejected" "1" "$(drop_log "Rejected .*$2")"
+  assert_eq "drop: $1: nothing started, no request, file removed" "0 0 0" "$(starts) $(waiting) $(left)"
+}
+
+# The example in README.md, which the user checks their Shortcut against
+printf 'ask\n2026-12-12T12:09:00+01:00\nWhat is the tallest bridge?' > "$test_tmp/message"
+assert_eq "drop: README shows the right hashes for its example" "1 1" \
+  "$(grep -c "$(inner_hash "$drop_key")" "$MACPILOT_DIR/README.md") $(grep -c "$(sign_drop "$drop_key")" "$MACPILOT_DIR/README.md")"
+
+# An accepted request reaches the prompt, once
+reset_drops
+drop ask "$(now_iso)" "What is the tallest bridge? ñ 🌉"
+assert_ok "drop: a signed file is handled" run_dropped
+assert_eq "drop: the agent is started once" "kickstart gui/$(id -u)/com.macpilot.ask" "$(cat "$dr/launchctl.log")"
+assert_eq "drop: the text reaches the prompt" "1" "$(grep -c '^What is the tallest bridge? ñ 🌉$' "$dr/tmp/prompt-1")"
+assert_eq "drop: one model call, nothing left over" "1 0 0" "$(prompts) $(waiting) $(left)"
+assert_eq "ask: question and answer saved" "2" "$(grep -c -e '^\*\*Question:\*\* What is the tallest' -e '^Answer 1\.$' "$dr"/reports/ask-*.md)"
+assert_eq "ask: one notification with the answer" "1 1" "$(lines_in "$dr/curl.log") $(grep -c 'Answer 1\.' "$dr/curl.log")"
+assert_eq "sandbox: the model cannot forge a request or a record" "new-request=denied own-request=denied used-record=denied" \
+  "$(tr '\n' ' ' < "$dr/tmp/attempts" | sed 's/ $//')"
+assert_eq "drop: the secret is nowhere but config/.env" "$dr/config/.env" "$(grep -rl "$drop_key" "$dr")"
+assert_ok "drop: an empty folder is quiet" run_dropped
+assert_eq "drop: an empty folder starts nothing" "1" "$(starts)"
+
+# The same file again
+cp "$test_tmp/message" "$df/$signature.txt"
+run_dropped || true
+assert_eq "drop: a replay is rejected, starts nothing, and is removed" "1 1 0" "$(drop_log 'Rejected .*used before') $(starts) $(left)"
+
+# No question waiting: no model call
+reset_drops
+assert_ok "ask: nothing waiting is not an error" run_ask
+assert_eq "ask: nothing waiting calls no model" "0" "$(prompts)"
+
+# The agent is already running: both requests wait, and its next run takes
+# them, oldest first
+reset_drops
+touch "$dr/busy"
+drop ask "$(now_iso)" "first"; run_dropped || true
+sleep 1
+drop ask "$(now_iso)" "second"; run_dropped || true
+assert_eq "drop: requests wait while the agent is busy" "2" "$(waiting)"
+run_ask || true
+assert_eq "ask: takes every waiting request, oldest first" "first second" \
+  "$(cat "$dr/tmp/prompt-1" "$dr/tmp/prompt-2" | grep -x -e first -e second | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "ask: none is left" "0" "$(waiting)"
+
+# A file without text only starts the job
+reset_drops
+drop ask "$(now_iso)" ""
+run_dropped || true
+assert_eq "drop: no text: started, no model call" "1 0" "$(starts) $(prompts)"
+
+# Shell syntax in the text stays text
+reset_drops
+hostile="\$(touch $test_tmp/pwned) \`touch $test_tmp/pwned\`; touch $test_tmp/pwned
+\" ; touch $test_tmp/pwned # %s \\n ../../approved/x * '"
+drop ask "$(now_iso)" "$hostile"
+run_dropped || true
+assert_eq "drop: shell syntax is not run" "no" "$([ -e "$test_tmp/pwned" ] && echo yes || echo no)"
+printf '%s\n' "$hostile" > "$test_tmp/hostile"
+assert_eq "drop: shell syntax reaches the prompt unchanged" "2" "$(grep -cxFf "$test_tmp/hostile" "$dr/tmp/prompt-1")"
+assert_eq "drop: nothing is approved or proposed" "0" "$(ls "$dr/approved" "$dr/inbox" | grep -c '\.sh$')"
+
+# Refused, each for its own reason
+reset_drops; drop ask "$(now_iso)" "private words" "$(printf '%s' "$drop_key" | tr 0 f)"
+rejected_because "another secret" "signature is wrong"
+assert_eq "drop: a rejected file is kept in done/, its text in no log" "1 0" \
+  "$(ls "$dr/done" | grep -c '\.rejected$') $(grep -rl 'private words' "$dr/logs" "$dr/state" "$dr/curl.log" | grep -c '')"
+reset_drops; drop ask "$(now_iso)" "text"; printf ' and more' >> "$df/$signature.txt"
+rejected_because "text changed after signing" "signature is wrong"
+reset_drops; drop ask "$(now_iso)" "text"; mv "$df/$signature.txt" "$df/$(inner_hash "$drop_key").txt"
+rejected_because "a single hash" "signature is wrong"
+reset_drops; drop ask "$(now_iso -v-16M)" "text"
+rejected_because "signed 16 minutes ago" "outside the window"
+reset_drops; drop ask "$(now_iso -v+5M)" "text"
+rejected_because "signed in the future" "outside the window"
+reset_drops; drop ask "yesterday" "text"
+rejected_because "no time" "not ISO 8601"
+reset_drops; drop other "$(now_iso)" "text"
+rejected_because "label not allowed" "not in DROP_ALLOW"
+reset_drops; drop ghost "$(now_iso)" "text"
+rejected_because "label not scheduled" "not a job in config/schedule"
+reset_drops; drop "ask ghost" "$(now_iso)" "text"
+rejected_because "two labels" "not in DROP_ALLOW"
+reset_drops; drop ask "$(now_iso)" "text"; sed -i '' '/^DROP_ALLOW/d' "$dr/config/.env"
+rejected_because "nothing allowed by default" "not in DROP_ALLOW"
+reset_drops; drop ask "$(now_iso)" "text"
+mv "$df/$signature.txt" "$test_tmp/target.txt"; ln -s "$test_tmp/target.txt" "$df/$signature.txt"
+rejected_because "a symlink" "not a regular file"
+assert_ok "drop: a symlink's target is untouched" test -f "$test_tmp/target.txt"
+reset_drops; mkdir "$df/$signature.txt"
+rejected_because "a folder" "not a regular file"
+reset_drops; drop ask "$(now_iso)" "$(head -c 5000 /dev/zero | tr '\0' a)"
+rejected_because "a large file" "larger than 4096"
+reset_drops; drop ask "$(now_iso)" "$(printf 'bad \377\376 bytes')"
+rejected_because "a binary file" "not plain UTF-8"
+reset_drops; printf 'ask\n%s\na\0b' "$(now_iso)" > "$test_tmp/message"
+cp "$test_tmp/message" "$df/$(sign_drop "$drop_key").txt"
+rejected_because "a signed file with a zero byte" "signature is wrong"
+reset_drops; drop ask "$(now_iso)" "$(printf 'title \033]0;x\007')"
+rejected_because "control characters" "not plain UTF-8"
+reset_drops; echo hi > "$df/\$(touch x) holiday photo.txt"
+rejected_because "another app's file" "__touch_x__holiday_photo.txt: the name is not"
+
+# Hidden files and iCloud placeholders are neither read nor removed
+reset_drops; touch "$df/.DS_Store" "$df/.$signature.txt.icloud"
+run_dropped || true
+assert_eq "drop: hidden files are ignored" "2 0" "$(left) $(lines_in "$dr/logs/drop.log")"
+
+# Limits: a flood of junk sends one notification, accepted files are counted,
+# and one run handles at most 100 files
+reset_drops
+for n in 1 2 3; do echo junk > "$df/junk $n.txt"; done
+run_dropped || true
+assert_eq "drop: three junk files, one notification" "3 1" "$(drop_log Rejected) $(lines_in "$dr/curl.log")"
+reset_drops
+for n in 1 2 3; do drop ask "$(now_iso)" "question $n"; done
+run_dropped DROP_CAP=2 || true
+assert_eq "drop: DROP_CAP holds and is logged" "2 1" "$(starts) $(drop_log 'daily cap of 2 files')"
+reset_drops
+n=0; while [ "$n" -lt 103 ]; do : > "$df/junk$n"; n=$((n + 1)); done
+run_dropped || true
+assert_eq "drop: one run handles 100 files" "3" "$(left)"
+
+# STOP holds everything
+reset_drops; drop ask "$(now_iso)" "text"; touch "$dr/STOP"
+assert_ok "drop: STOP exits 0" run_dropped
+assert_eq "drop: STOP leaves the file" "1 0" "$(left) $(starts)"
+rm -f "${dr:?}/STOP"
+run_dropped || true
+assert_eq "drop: after STOP the file is handled" "0 1" "$(left) $(starts)"
+
+# A bad setup turns the feature off and touches nothing
+off_because() {
+  assert_fail "drop: $1: fails" run_dropped
+  assert_eq "drop: $1: says why, touches nothing" "1 1 0" "$(drop_log "ERROR: .*$2") $(left) $(starts)"
+}
+reset_drops; drop ask "$(now_iso)" "text"; sed -i '' '/^DROP_SECRET/d' "$dr/config/.env"
+off_because "no secret" "DROP_SECRET"
+run_dropped || true
+assert_eq "drop: a bad setup notifies once a day" "1" "$(lines_in "$dr/curl.log")"
+reset_drops; drop ask "$(now_iso)" "text"; sed -i '' 's/^DROP_SECRET=.*/DROP_SECRET=abc123/' "$dr/config/.env"
+off_because "a short secret" "DROP_SECRET"
+assert_eq "drop: a bad secret is not logged" "0" "$(drop_log abc123)"
+reset_drops; drop ask "$(now_iso)" "text"; echo "DROP_WINDOW=forever" >> "$dr/config/.env"
+off_because "a window that is not a number" "whole numbers"
+reset_drops; drop ask "$(now_iso)" "text"; chmod 000 "$df"
+assert_fail "drop: an unreadable folder fails" run_dropped
+chmod 700 "$df"
+assert_eq "drop: an unreadable folder says why" "1 1" "$(drop_log 'macOS does not let') $(left)"
+for folder in "$dr/approved" "$dr/APPROVED" "$dr" "$test_tmp"; do
+  reset_drops; mkdir -p "$dr/approved"; echo "echo no" > "$dr/approved/waiting.sh"
+  assert_fail "drop: refuses the folder ${folder#"$test_tmp"}/" run_dropped DROP_FOLDER="$folder"
+  assert_eq "drop: ${folder#"$test_tmp"}/ is untouched" "echo no" "$(cat "$dr/approved/waiting.sh")"
+done
+
+# Requests nobody took age out
+reset_drops; mkdir -p "$dr/requests/ask"
+touch -t 202001010000 "$dr/requests/ask/1-old.txt"; touch "$dr/requests/ask/2-new.txt"
+sh "$dr/lib/rotate-logs.sh" >/dev/null
+assert_eq "rotate: old requests are deleted, new ones kept" "2-new.txt" "$(ls "$dr/requests/ask")"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""

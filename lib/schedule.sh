@@ -13,6 +13,9 @@
 #           agents/<name>.sh for your own, examples/<name>.sh for a shipped one.
 #   when    daily HH:MM[,HH:MM]             every day at those times
 #           weekly DAY[,DAY] HH:MM[,HH:MM]  DAY is sun mon tue wed thu fri sat
+#           watch PATH                      when something is added to, removed
+#                                           from or renamed in the folder PATH
+#                                           (see Watching a folder)
 #           hourly :MM[,:MM] [H-H]          those minutes of every hour, or
 #                                           only of the hours H through H
 #   KEY=value  optional environment variables, one per field. A leading ~/
@@ -22,6 +25,15 @@
 #
 # Every "when" becomes StartCalendarInterval entries (never StartInterval,
 # which loses runs across sleep), so "hourly :00,:30 8-18" is 22 entries.
+#
+# Watching a folder: "watch PATH" has no times. It becomes a WatchPaths entry,
+# so launchd starts the job when the folder changes. PATH is absolute or
+# starts with ~/, is not quoted, and may contain spaces. ThrottleInterval keeps
+# the starts at least 30 seconds apart, however often the folder changes. The
+# job's own changes to the folder start it once more, so it must end quietly
+# when it finds nothing to do, and must not change the folder on every run.
+# launchd(5) warns that changes can be missed and that a file may be seen half
+# written: look at everything in the folder on each run, not only at what is new.
 #
 # Usage:
 #   lib/schedule.sh labels          # print every label, one per line
@@ -46,6 +58,15 @@ trim() {
 
 xml() {
   printf '%s' "$1" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g'
+}
+
+# A leading ~/ becomes the home directory.
+expand_home() {
+  case "$1" in
+    "~/"*) printf '%s' "$HOME/${1#"~/"}" ;;
+    "~")   printf '%s' "$HOME" ;;
+    *)     printf '%s' "$1" ;;
+  esac
 }
 
 # The lines that describe jobs: no comments, no blank lines.
@@ -110,10 +131,21 @@ calendar_at() {
   done
 }
 
-# Fills $calendar and $calendar_count from a "when" field.
+# Fills $watch_path, or $calendar and $calendar_count, from a "when" field.
 parse_when() {
   calendar=""
   calendar_count=0
+  watch_path=""
+
+  # A path may contain spaces, so it is read before the field is split
+  case "$1" in
+    watch|watch[[:space:]]*)
+      watch_path="$(expand_home "$(trim "${1#watch}")")"
+      case "$watch_path" in /*) return 0 ;; esac
+      die "bad schedule: use 'watch PATH' with a path that starts with / or ~/"
+      ;;
+  esac
+
   # shellcheck disable=SC2086
   set -- $1
   case "${1:-}" in
@@ -173,13 +205,9 @@ parse_environment() {
     [ -n "$pair" ] || continue
     case "$pair" in *=*) ;; *) die "bad variable: '$pair' (use KEY=value)" ;; esac
     key="${pair%%=*}"
-    value="${pair#*=}"
+    value="$(expand_home "${pair#*=}")"
     case "$key" in
       ""|[0-9]*|*[!A-Za-z0-9_]*) die "bad variable name: '$key'" ;;
-    esac
-    case "$value" in
-      "~/"*) value="$HOME/${value#"~/"}" ;;
-      "~")   value="$HOME" ;;
     esac
     environment="$environment    <key>$key</key>
     <string>$(xml "$value")</string>
@@ -213,6 +241,18 @@ EOF
 $calendar  </array>
 "
   fi
+  if [ -n "$watch_path" ]; then
+    trigger="  <key>WatchPaths</key>
+  <array>
+    <string>$(xml "$watch_path")</string>
+  </array>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+"
+  else
+    trigger="  <key>StartCalendarInterval</key>
+$calendar"
+  fi
 
   cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -230,8 +270,7 @@ $environment  </dict>
   <array>
     <string>$(xml "$MACPILOT_DIR/$script")</string>
   </array>
-  <key>StartCalendarInterval</key>
-$calendar  <key>StandardOutPath</key>
+$trigger  <key>StandardOutPath</key>
   <string>$(xml "$MACPILOT_DIR/logs/$wanted.out")</string>
   <key>StandardErrorPath</key>
   <string>$(xml "$MACPILOT_DIR/logs/$wanted.err")</string>

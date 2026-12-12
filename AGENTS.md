@@ -18,6 +18,7 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
   | | `memory/USER.md`, `memory/MEMORY.md` |
 
 - **Off-limits.** Never modify `config/.env` or anything in `memory/`. Never modify `examples/example.sh` (the starter template) or add a schedule line for it. Change `agents/` and `config/schedule` only when the user asks. Adding documented variables to `config/.env.example` is fine.
+- **The drop folder only starts agents.** `lib/run-dropped.sh` is the only code that reads it, and it never writes to `approved/` or `inbox/`. Nothing that arrives from outside may approve a proposal.
 - **Secrets stay in shell.** Keys live in `config/.env` and are used by the agent's shell code. The model process never gets them.
 - **Update the doc comment** of any library section you change, and add one to any section you add.
 - **Run `./test.sh` before every push**, and extend it with the change (see Testing).
@@ -31,6 +32,7 @@ lib/macpilot.sh      Shared library: env, kill switch, PATH, notify, with_timeou
 lib/schedule.sh      Turns config/schedule into launchd plists
 lib/rotate-logs.sh   Deletes logs, reports, state and finished proposals older than 30 days
 lib/run-approved.sh  Runs the proposals the user moved to approved/
+lib/run-dropped.sh   Starts agents from signed files in the drop folder
 config/schedule      Every scheduled job, one line each (untracked; .example is the template)
 config/sandbox/      sandbox-exec profiles for the model process
 config/.env          Secrets and defaults (untracked; .example is the template)
@@ -39,6 +41,7 @@ memory/              USER.md and MEMORY.md, the notes every prompt starts with (
 logs/ reports/ tmp/ state/   Run output and counters (untracked)
 ledger/              One notes file per agent: what it tried and learned (untracked)
 inbox/ approved/ done/       The approval queue (untracked)
+requests/            Texts waiting for an agent, one folder per label (untracked)
 STOP                 While this file exists, no agent runs
 install.sh uninstall.sh test.sh
 ```
@@ -51,7 +54,7 @@ An agent is a script, a skill, and a schedule line.
 
 **Skill** (`skills/<name>/SKILL.md` next to the script): the prompt, as an Agent Skills file with `name` and `description` front matter. `run_agent --skill <name>` puts its text into the prompt, followed by the run's inputs.
 
-**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` or `hourly :MM [H-H]`. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
+**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` or `hourly :MM [H-H]`, or `watch PATH` to run when a folder changes. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
 
 ```sh
 run_agent "Issues file: $issues_file
@@ -72,7 +75,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps).
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `send_request LABEL` and `take_request` (see Starting another agent).
 
 ## Runner
 
@@ -100,7 +103,7 @@ A script may call `run_agent` more than once, with shell work in between (pass `
 
 ## Starting another agent
 
-`start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it; leave data in a file the other agent reads. It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
+`start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it. To give the job a text, file it first with `send_request LABEL` (text on stdin); the other agent takes it with `while text="$(take_request)"; do`, as `examples/ask.sh` does. A request that arrives while the job is running, or whose start was refused, waits in `requests/` for the next run, so give such an agent a schedule line as well. Treat the text as data. It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
 
 ## Approval queue
 
@@ -110,6 +113,26 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 - The user approves by moving the file to `approved/` and rejects by deleting it. `lib/run-approved.sh` (on the schedule, or by hand) runs each approved file once and moves it to `done/`, marked `.failed` if it exited nonzero.
 - Only shell code can propose. The sandbox denies the model writes to all three folders, so a model can neither file a proposal nor approve one. Never loosen that, and never have an agent move a file into `approved/`.
 - A proposal that applies files from `reports/` (which sandboxed agents can write) must check they are unchanged first, as `examples/improve.sh` does with a checksum.
+
+## Drop folder
+
+`lib/run-dropped.sh` lets the user start an agent from their phone: a Shortcut saves a signed file in an iCloud Drive folder, a `watch` line in `config/schedule` runs the script, and it starts the job with `start_agent` after filing the text with `send_request`. Its doc comment has the file format, the signature and the order of the checks; `README.md` has the Shortcut.
+
+Treat everything in the folder as written by an attacker with the user's iCloud login. When changing this code:
+
+- Interpret nothing in a file before its signature matches, and check the copy in memory, never the file a second time.
+- The text is data: never evaluate it, put it in a file name or write it to a log.
+- A label must be in `DROP_ALLOW` (empty by default) and in `config/schedule`.
+- Every file leaves the folder once handled, accepted or not. A refused file never sends more than one notification a day.
+- `DROP_SECRET` is in `config/.env` only. The library does not export it, so no command inherits it. Never log it or put it on a command line.
+- Never let a file approve, propose or change anything. It can only start a job and leave it a text.
+
+| Variable | Default | Limit |
+|---|---|---|
+| `DROP_WINDOW` | 900 | Seconds a signed file stays good (at most 86400) |
+| `DROP_CAP` | 10 | Files accepted a day |
+| `DROP_MAX_BYTES` | 4096 | Largest file |
+| `MACPILOT_START_CAP` | 10 | Starts of one job a day, by any agent |
 
 ## Adding an agent
 
@@ -148,6 +171,7 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 | `brief`, `checkin` | 14 |
 | `week-ahead` | 15 |
 | `start_agent` | 16 |
+| `watch`, `lib/run-dropped.sh`, requests, `ask` | 18 |
 
 ## Releases
 

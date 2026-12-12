@@ -14,6 +14,7 @@ set -e
 # memory/ holds the two notes files every prompt starts with, and the two
 # CAP values are their size limits in characters (see Run agent).
 # inbox/, approved/ and done/ are the approval queue (see Propose).
+# requests/ holds text waiting for an agent (see Requests).
 # ledger/ holds one notes file per agent, and MACPILOT_LEDGER_CAP is its size
 # limit (see Ledger).
 umask 077
@@ -28,13 +29,15 @@ MACPILOT_INBOX="$MACPILOT_DIR/inbox"
 MACPILOT_APPROVED="$MACPILOT_DIR/approved"
 MACPILOT_DONE="$MACPILOT_DIR/done"
 MACPILOT_LEDGER="$MACPILOT_DIR/ledger"
+MACPILOT_REQUESTS="$MACPILOT_DIR/requests"
 MACPILOT_LEDGER_CAP=4000
 MACPILOT_MEMORY_CAP=2200
 MACPILOT_USER_CAP=1375
 MACPILOT_ENV="$MACPILOT_DIR/config/.env"
 
 mkdir -p "$MACPILOT_LOGS" "$MACPILOT_REPORTS" "$MACPILOT_TMP" "$MACPILOT_STATE" \
-  "$MACPILOT_INBOX" "$MACPILOT_APPROVED" "$MACPILOT_DONE" "$MACPILOT_LEDGER"
+  "$MACPILOT_INBOX" "$MACPILOT_APPROVED" "$MACPILOT_DONE" "$MACPILOT_LEDGER" \
+  "$MACPILOT_REQUESTS"
 
 AGENT_NAME="${MACPILOT_AGENT_NAME:-$(basename "$0" .sh)}"
 
@@ -59,6 +62,10 @@ fi
 # Warns if .env has loose file permissions (should be 600 since it holds secrets).
 # These variables are for the agent's own shell code. The model runner does
 # not inherit them (see Run agent).
+#
+# DROP_SECRET signs the requests that start agents (see lib/run-dropped.sh), so
+# it stays a plain shell variable: no command an agent runs inherits it, and
+# MACPILOT_RUNNER_ENV cannot pass it to a model.
 
 if [ -f "$MACPILOT_ENV" ]; then
   env_perms="$(stat -f '%Lp' "$MACPILOT_ENV" 2>/dev/null || stat -c '%a' "$MACPILOT_ENV" 2>/dev/null)"
@@ -88,6 +95,11 @@ if [ -f "$MACPILOT_ENV" ]; then
     fi
   done < "$MACPILOT_ENV"
 fi
+
+_secret="${DROP_SECRET:-}"
+unset DROP_SECRET
+DROP_SECRET="$_secret"
+unset _secret
 
 # --- PATH for launchd ---
 # launchd jobs inherit a minimal PATH that usually lacks Homebrew, Xcode tools
@@ -260,6 +272,76 @@ daily_count() {
   echo $(($(cat "$MACPILOT_STATE/$1-$(date +%Y-%m-%d)" 2>/dev/null | wc -l)))
 }
 
+# --- Notify daily ---
+# notify, at most once a day for each KEY. For a problem that can come back
+# many times a day and is not worth more than one of the day's notifications
+# (see Notify). The count is state/notices-KEY-<date> (see Daily count). The
+# caller still logs every occurrence.
+#
+# Usage: notify_daily KEY "title" "message" [priority]
+
+notify_daily() {
+  [ "$(daily_count "notices-$1")" -eq 0 ] || return 0
+  daily_add "notices-$1"
+  shift
+  notify "$@"
+}
+
+# --- Requests ---
+# Hands a text from one agent's shell code to another agent, usually just
+# before start_agent. Each request is a file, requests/<label>/<time>-<random>.txt,
+# and waits there until that agent takes it, so a request that arrives while
+# the agent is already running is not lost.
+#
+# send_request LABEL files stdin as a request for that agent. LABEL must be a
+# label from config/schedule. take_request prints the oldest request for the
+# calling agent and removes it, or returns 1 when there is none. Requests
+# filed in the same second have no set order. The request is gone once taken:
+# a run that fails afterwards does not get it again.
+#
+# An agent that takes requests does so in a loop, until there is none. One can
+# still arrive between the last look and the end of the run, or find its
+# start refused, so give the agent a schedule line that looks now and then.
+#
+# The text is data from outside: never evaluate it, use it in a file name or
+# pass it to a shell. Only shell code can file a request: the sandbox keeps
+# requests/ read-only for the model, so a model cannot ask another agent for
+# anything. Log rotation deletes requests nobody took.
+#
+# Usage: printf '%s\n' "$text" | send_request LABEL
+#        while request="$(take_request)"; do ... done
+
+send_request() {
+  mkdir -p "$MACPILOT_REQUESTS/$1" || return 1
+  # Written under another name first, so a half written request is never taken
+  _request="$(mktemp "$MACPILOT_REQUESTS/$1/$(date +%s)-XXXXXXXX")" || return 1
+  cat > "$_request" && mv "$_request" "$_request.txt"
+}
+
+take_request() {
+  for _request in "$MACPILOT_REQUESTS/$AGENT_NAME"/*.txt; do
+    # Renaming it first means two runs never take the same request
+    mv "$_request" "${_request%.txt}.taken" 2>/dev/null || continue
+    cat "${_request%.txt}.taken"
+    rm -f "${_request%.txt}.taken"
+    return 0
+  done
+  return 1
+}
+
+# --- Is scheduled ---
+# Succeeds when LABEL is a job in config/schedule. A mistake in that file is
+# written to the calling agent's log, and then nothing counts as scheduled.
+#
+# Usage: is_scheduled LABEL
+
+is_scheduled() {
+  for _label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>> "$MACPILOT_LOGS/$AGENT_NAME.log"); do
+    [ "$_label" != "$1" ] || return 0
+  done
+  return 1
+}
+
 # --- Start agent ---
 # Lets one agent's shell code start another scheduled job now instead of
 # waiting for its time. start_agent LABEL asks launchd to run the installed
@@ -295,13 +377,8 @@ start_agent() {
   _log="$MACPILOT_LOGS/$AGENT_NAME.log"
   _start_cap="${MACPILOT_START_CAP:-10}"
 
-  _scheduled=false
-  for _label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>> "$_log"); do
-    [ "$_label" != "$1" ] || _scheduled=true
-  done
-
   # The cap test is written so that a cap that is not a number refuses
-  if [ "$_scheduled" = false ]; then
+  if ! is_scheduled "$1"; then
     _reason="not a job in config/schedule"
   elif [ "$1" = "$AGENT_NAME" ]; then
     _reason="an agent cannot start itself"
