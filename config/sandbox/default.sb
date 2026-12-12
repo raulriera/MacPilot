@@ -61,6 +61,16 @@
   (subpath (string-append (param "MACPILOT_DIR") "/reports"))
   (subpath (string-append (param "MACPILOT_DIR") "/tmp")))
 
+;; The agents' shell code, which is not sandboxed, reads and writes files in
+;; those two folders. A link left there would send it anywhere: a report
+;; written into approved/, or config/.env read into a prompt. So the model can
+;; make no links in them, and cannot move the folders themselves away.
+(deny file-write-create
+  (require-all (subpath (param "MACPILOT_DIR")) (vnode-type SYMLINK)))
+(deny file-write-create file-write-unlink
+  (literal (string-append (param "MACPILOT_DIR") "/reports"))
+  (literal (string-append (param "MACPILOT_DIR") "/tmp")))
+
 ;; --- Reads: deny secrets ---
 (deny file-read*
   (literal (string-append (param "MACPILOT_DIR") "/config/.env"))
