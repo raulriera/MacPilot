@@ -10,6 +10,8 @@ Scheduled autonomous agents for macOS. Shell scripts + launchd, nothing else. Ru
 
 Each agent is a `.sh` file, a prompt in a `SKILL.md` file, and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, proposals — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes to your agents in a folder for you to review and apply.
 
+For a picture of how each part works, see [docs/](docs/README.md).
+
 ## Requirements
 
 - A model CLI: [Claude Code](https://code.claude.com/docs/en/cli-reference) (`claude`) by default; see [Choosing a runner](#choosing-a-runner)
@@ -59,6 +61,8 @@ Re-run `./install.sh` after every change to `config/schedule`; jobs you deleted 
 
 To remove agents, run `./uninstall.sh` — same interactive menu, same `--all` flag.
 
+An agent's script can also start another job on your schedule right away with `start_agent <label>`, for example when a cheap check finds work for a bigger agent. Each job can be started this way at most `MACPILOT_START_CAP` times a day (default 10), so agents cannot keep starting each other.
+
 To pause everything without uninstalling, `touch STOP` in the MacPilot directory; delete the file to resume.
 
 ## Example agents
@@ -73,9 +77,20 @@ To pause everything without uninstalling, `touch STOP` in the MacPilot directory
 | `brief.sh` | Morning brief: what ran, what failed, what needs a decision; silent on a quiet day | nothing |
 | `checkin.sh` | Runs a command you choose on a schedule and notifies you only when its output needs attention | `CHECKIN_COMMAND` |
 | `dream.sh` | Distils the week's logs and reports into the shared memory file | nothing |
+| `ask.sh` | Answers a question you send from your phone (see [Drop folder](#drop-folder)) | the drop folder |
 | `example.sh` | One-line starter to check your setup | nothing |
 
 Each script lists its variables at the top. Its prompt is in `examples/skills/<name>/SKILL.md`.
+
+## Reacting to changes
+
+Agents can watch a feed, a web page or a repository without a server. Give the job a short interval in `config/schedule`:
+
+```
+triage-github | examples/triage-github.sh | every 10m | GITHUB_REPO=owner/repo
+```
+
+Each run looks in plain shell and calls the model only when something changed, so checking often costs no model calls. `triage-github.sh` and `checkin.sh` work this way. Your own agents can do the same for any address with `fetch_changed`, which asks the server for the page only if it is newer than the last one handled.
 
 ## Memory
 
@@ -90,6 +105,8 @@ Two small files in `memory/` are placed at the top of every agent's prompt:
 git -C memory log -p
 ```
 
+An agent that works on the same thing run after run also keeps its own ledger, `ledger/<label>.md`: one dated line for each thing it tried and what came of it. Its script writes the lines and its next prompt includes them, so it does not repeat a dead end. The file is plain text; edit or delete it to change what the agent remembers.
+
 Delete a line from either file whenever it is wrong; the next run simply stops seeing it.
 
 ## Approving what agents propose
@@ -102,6 +119,99 @@ rm inbox/improve-20261212.sh             # or reject
 ```
 
 The `approved` schedule line runs approved scripts within five minutes, or run `lib/run-approved.sh` yourself. Each runs once and ends up in `done/`. The morning brief lists what is waiting. Today `improve` is the agent that uses the queue; your own agents can with `propose`.
+
+## Drop folder
+
+Start an agent from your iPhone, without a server. A Shortcut saves a small signed file in an iCloud Drive folder, iCloud syncs it to your Mac, and launchd starts the agent you named with the text you typed. The example agent `ask` answers a question and sends the answer as a notification. The feature is off until you do all of the steps below.
+
+A file can only start a job you listed in `DROP_ALLOW`, with a text of up to 4 KB. It cannot run a command, change a file or approve a proposal.
+
+### 1. Make the secret
+
+The Mac and the iPhone share one random secret, which signs every file. In the MacPilot directory:
+
+```sh
+openssl rand -hex 32 | tr -d '\n' > ~/Downloads/macpilot-key.txt
+{ printf '\nDROP_SECRET='; cat ~/Downloads/macpilot-key.txt; printf '\nDROP_ALLOW=ask\n'; } >> config/.env
+echo 'DROP_FOLDER=~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot' >> config/.env
+```
+
+AirDrop `macpilot-key.txt` to your iPhone and save it in the Files app under **On My iPhone**, in a new folder called `MacPilot`. Then delete the copy on the Mac:
+
+```sh
+rm ~/Downloads/macpilot-key.txt
+```
+
+**Never let the secret touch iCloud.** Do not type it into the Shortcut: Shortcuts sync through iCloud, so whoever has your iCloud login would get it. Do not put it in iCloud Drive, Notes or a message either. If your MacPilot directory is in Desktop or Documents and iCloud syncs those, move it out, because `config/.env` would sync too.
+
+### 2. Make the folder and the schedule lines
+
+Make an empty folder called `MacPilot` at the top of iCloud Drive and use it for nothing else: whatever does not belong is moved out of it, to `done/` in the MacPilot directory. Check that `config/schedule` has these two lines, then run `./install.sh`:
+
+```
+drop | lib/run-dropped.sh | watch ~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot
+ask  | examples/ask.sh    | hourly :20,:50
+```
+
+`ask` normally runs when a file arrives. Its schedule only picks up a question that came in at a bad moment, and calls no model when there is none.
+
+### 3. Build the Shortcut
+
+On the iPhone, make a new shortcut and add these actions in order. Words in *italics* are the result of an earlier action, inserted as a variable. Each Text action must contain exactly the lines shown, with no spaces or empty lines added.
+
+1. **Ask for Input**: type Text, prompt "Ask what?". Result: *Question*.
+2. **Get File from Folder**: folder On My iPhone › MacPilot, file path `macpilot-key.txt`.
+3. **Get Text from Input**: the file from step 2. Result: *Key*.
+4. **Format Date**: date Current Date, date format ISO 8601, Include ISO 8601 Time on. Result: *Time*.
+5. **Text**, three lines. Result: *Message*.
+   1. `ask` (the label of the job to start, in lower case)
+   2. *Time*
+   3. *Question*
+6. **Text**, two lines: *Key*, then *Message*.
+7. **Generate Hash**: SHA256 of step 6. Result: *Inner*.
+8. **Text**, two lines: *Key*, then *Inner*.
+9. **Generate Hash**: SHA256 of step 8. Result: *Signature*.
+10. **Set Name**: input *Message* from step 5 (not a hash), name *Signature* followed by `.txt`.
+11. **Save File**: the result of step 10, Ask Where to Save off, folder iCloud Drive › MacPilot.
+
+For another agent, copy the shortcut, change the label in step 5 and add that label to `DROP_ALLOW`. To start a job that needs no text, leave the third line of step 5 empty.
+
+**Check it before you use it.** A stray space gives a different hash. Put these example values in Text actions in place of *Key* and *Message*, and add Show Result after steps 7 and 9:
+
+```
+Key        000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f
+Message    ask
+           2026-12-12T12:09:00+01:00
+           What is the tallest bridge?
+Inner      0a0febfdc525ae41e42dfbfd86cff31a9a33db80851152613fbb904d792a6805
+Signature  2df5c9925fd2911e06f4f73747a92ff0df630b297a9599ca4dcb0518133bd533
+```
+
+Then put your own values back. When a real file is refused, `logs/drop.log` says why.
+
+### What nobody has verified yet
+
+- **Whether macOS lets the job read iCloud Drive.** A launchd job may be refused access to `~/Library/Mobile Documents`, with or without a prompt. If it is, files stay in the folder and you get one notification a day saying macOS does not let the job read it (or nothing happens at all, if launchd may not watch the folder either). Allow it if macOS asks. The other known way is Full Disk Access for `/bin/sh` in System Settings › Privacy & Security, but think twice: it would apply to every script launchd runs with that shell, possibly including the models MacPilot starts.
+- **Whether the watch always fires.** Apple warns that launchd can miss changes to a folder. A missed file is handled at the next change, but is too old after 15 minutes. Run `lib/run-dropped.sh` by hand to look now (it then logs to `logs/run-dropped.log`), or put the job on a schedule such as `hourly :00,:15,:30,:45` instead of `watch`.
+- **The Shortcut on a real iPhone.** The steps come from the documented actions and the names may differ a little on your iOS version. If Get File cannot read On My iPhone on yours, do not paste the secret into the Shortcut instead.
+
+### What this does and does not protect against
+
+It protects against:
+
+- **Someone who can read and write the folder**, your iCloud login included. Without the secret they cannot sign a file, change one you signed, or send one twice.
+- **Junk and sync conflicts.** Files that do not belong are moved out unread, with at most one notification a day.
+- **A hostile text.** It is never run as a command. The model that reads it is sandboxed and cannot send requests to other agents.
+- **Too much of it.** At most `DROP_CAP` files a day are accepted (default 10).
+
+It does not protect against:
+
+- **Being read.** Your question is plain text in iCloud Drive and stays in Recently Deleted for a while. Do not send secrets.
+- **Being blocked.** Someone in your iCloud account can delete files before the Mac sees them, or hold one back and deliver it up to 15 minutes late (`DROP_WINDOW`).
+- **Someone who has the secret**: your unlocked iPhone, your Mac account, or possibly a backup. iCloud Backup may include files stored on the iPhone, and Apple holds the keys to it unless Advanced Data Protection is on.
+- **What the agent itself can do.** A signed file starts the job with all the powers it normally has, so list only agents in `DROP_ALLOW` that you would let run at any time.
+
+If you lose the iPhone or suspect the secret leaked, `touch STOP`, then repeat step 1 and delete the old `DROP_SECRET` line from `config/.env`. The first one in the file is the one used.
 
 ## Choosing a runner
 
@@ -124,7 +234,7 @@ MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./examples/diges
 - **Sandboxed model.** The model runs under macOS's built-in `sandbox-exec`: it can write only to temp folders, its own state, `reports/` and `tmp/`, and cannot read `config/.env` or folders like `~/.ssh`. The profile is `config/sandbox/default.sb`. It does not filter the network.
 - **No secrets in the model process.** Your `.env` is used by the agent's shell code; the model starts with a clean environment.
 - **Approval queue.** Changes to your agents wait in `inbox/` until you move them to `approved/`. The model cannot write to either folder.
-- **Kill switch.** `touch STOP` pauses every agent, and holds approved proposals.
+- **Kill switch.** `touch STOP` pauses every agent, and holds approved proposals and files in the drop folder.
 - **Notification cap.** At most `MACPILOT_PING_CAP` notifications a day (default 5). An agent with nothing to report stays silent.
 - **Limits.** Every run has a timeout; turn limits apply where the runner supports them.
 
@@ -163,22 +273,26 @@ MacPilot runs on a dedicated Mac with auto-login and no one at the screen. Set `
 ## Project structure
 
 ```
+docs/                   One page and one diagram per feature
 examples/               Example agents and their prompts (skills/<name>/SKILL.md)
 agents/                 Your own agents and prompts, same shape (gitignored)
 lib/
 ├── macpilot.sh         Shared library (load env, pick runner, run, parse, log, notify)
 ├── schedule.sh         Turns config/schedule into launchd plists
 ├── rotate-logs.sh      Log/report cleanup
-└── run-approved.sh     Runs the proposals you moved to approved/
+├── run-approved.sh     Runs the proposals you moved to approved/
+└── run-dropped.sh      Starts agents from signed files in the drop folder
 config/
 ├── schedule            Every scheduled job — one line per project/schedule (gitignored)
 ├── sandbox/            Sandbox profiles for the model process
 ├── .env                Your secrets and project paths (gitignored)
 └── goals.md            Improvement goals for the meta-agent
 memory/                 Notes every prompt starts with (gitignored, own git history)
+ledger/                 Each agent's own notes on what it tried (gitignored)
 inbox/                  Proposals waiting (gitignored)
 approved/               Proposals approved (gitignored)
 done/                   Proposals finished (gitignored)
+requests/               Texts waiting for an agent (gitignored)
 logs/                   Execution logs
 reports/                Agent output (triage reports, fix plans, etc.)
 AGENTS.md               Conventions for anyone, or any agent, changing the code

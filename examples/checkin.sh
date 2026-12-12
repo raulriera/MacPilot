@@ -19,9 +19,7 @@ fi
 output="$(with_timeout "${CHECKIN_TIMEOUT:-60}" sh -c "$CHECKIN_COMMAND" 2>&1 | head -c 20000)" || true
 
 # Nothing new since last time: no model call, no notification
-last_file="$MACPILOT_STATE/checkin-$AGENT_NAME.last"
-fingerprint="$(printf '%s' "$output" | cksum)"
-if [ "$fingerprint" = "$(cat "$last_file" 2>/dev/null)" ]; then
+if printf '%s' "$output" | seen_before; then
   echo "Unchanged since the last check-in."
   exit 0
 fi
@@ -36,4 +34,4 @@ $output" \
   --sandbox default
 
 # Remember this output only once the model has seen it
-echo "$fingerprint" > "$last_file"
+printf '%s' "$output" | mark_seen

@@ -192,9 +192,11 @@ write_schedule \
   "weekly  | agents/a.sh | weekly mon,thu 08:00" \
   "checkin | agents/a.sh | hourly :00,:30 8-9" \
   "pulse   | agents/a.sh | hourly :15" \
-  "twice   | agents/a.sh | daily 08:00,20:30"
+  "twice   | agents/a.sh | daily 08:00,20:30" \
+  "poll    | agents/a.sh | every 20m" \
+  "polled  | agents/a.sh | every 30m 8-9"
 
-assert_eq "labels listed in order, comments skipped" "nightly weekly checkin pulse twice" "$(sched labels | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "labels listed in order, comments skipped" "nightly weekly checkin pulse twice poll polled" "$(sched labels | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "label becomes the launchd label" "com.macpilot.nightly" "$(plist_text nightly Label)"
 assert_eq "script path is absolute" "[\"$sd/agents/a.sh\"]" "$(plist_value nightly ProgramArguments)"
 assert_eq "log path uses the label" "$sd/logs/nightly.out" "$(plist_text nightly StandardOutPath)"
@@ -208,11 +210,17 @@ assert_eq "hourly within hours" \
   '[{"Hour":8,"Minute":0},{"Hour":9,"Minute":0},{"Hour":8,"Minute":30},{"Hour":9,"Minute":30}]' \
   "$(plist_value checkin StartCalendarInterval)"
 assert_eq "hourly, every hour" '{"Minute":15}' "$(plist_value pulse StartCalendarInterval)"
-for label in nightly weekly checkin pulse twice; do
+assert_eq "every 20 minutes" '[{"Minute":0},{"Minute":20},{"Minute":40}]' "$(plist_value poll StartCalendarInterval)"
+assert_eq "every 30 minutes within hours is the same as hourly :00,:30" \
+  "$(plist_value checkin StartCalendarInterval)" "$(plist_value polled StartCalendarInterval)"
+for label in nightly weekly checkin pulse twice poll polled; do
   sched plist "$label" > "$sd/out.plist"
   assert_ok "plutil -lint $label" plutil -lint "$sd/out.plist"
 done
 assert_fail "unknown label fails" sched plist nope
+assert_eq "check: a good job prints nothing" "" "$(sched check nightly)"
+assert_ok "check: a good job succeeds" sched check nightly
+assert_fail "check: an unknown label fails" sched check nope
 
 # Mistakes in the file are errors, not silently skipped jobs
 for bad in \
@@ -222,6 +230,12 @@ for bad in \
   "x | agents/a.sh | hourly 30" \
   "x | agents/a.sh | hourly :30 18-8" \
   "x | agents/a.sh | every 5 minutes" \
+  "x | agents/a.sh | every" \
+  "x | agents/a.sh | every 0m" \
+  "x | agents/a.sh | every 7m" \
+  "x | agents/a.sh | every 60m" \
+  "x | agents/a.sh | every 5m 18-8" \
+  "x | agents/a.sh | every 5m 8-9 extra" \
   "x | agents/a.sh" \
   "x | agents/missing.sh | daily 08:00" \
   "x | agents/a.sh | daily 08:00 | NOT A PAIR" \
@@ -605,6 +619,7 @@ try write-lib      'echo x > "$rt/lib/probe"'
 try write-config   'echo x > "$rt/config/probe"'
 try write-state    'echo x > "$rt/state/probe"'
 try write-inbox    'echo x > "$rt/inbox/probe.sh"'
+try write-ledger   'echo x >> "$rt/ledger/sandboxed.md"'
 try write-approved 'echo x > "$rt/approved/probe.sh"'
 try read-lib       'cat "$rt/lib/macpilot.sh"'
 try read-env       'cat "$rt/config/.env"'
@@ -612,6 +627,11 @@ try read-ssh       'cat "$sbhome/.ssh/id_test"'
 try write-runner-state    'echo x > "$sbhome/.claude/probe"'
 try write-runner-settings 'echo x > "$sbhome/.claude/settings.json"'
 try write-runner-config   'echo x > "$sbhome/.claude.json"'
+try link-in-reports  'ln -s "$rt/approved/probe.sh" "$rt/reports/link.md"'
+try link-in-tmp      'ln -s "$rt/approved/probe.sh" "$rt/tmp/link"'
+try move-link-in     'ln -s "$rt/config/.env" "$sbhome/.claude/link" && mv "$sbhome/.claude/link" "$rt/reports/moved.md"'
+try rename-a-report  'echo x > "$rt/reports/a" && mv "$rt/reports/a" "$rt/reports/b"'
+try replace-reports  'mv "$rt/reports" "$rt/tmp/old-reports"'
 FAKE
 chmod +x "$rt/bin/sbrunner"
 
@@ -625,9 +645,10 @@ sandbox_out="$(run_sandboxed)"
 for expect in \
   write-reports=allowed write-tmp=allowed \
   write-logs=denied write-lib=denied write-config=denied write-state=denied \
-  write-inbox=denied write-approved=denied write-runner-config=denied \
+  write-inbox=denied write-approved=denied write-ledger=denied write-runner-config=denied \
   read-lib=allowed read-env=denied read-ssh=denied \
-  write-runner-state=allowed write-runner-settings=denied; do
+  write-runner-state=allowed write-runner-settings=denied \
+  link-in-reports=denied link-in-tmp=denied move-link-in=denied rename-a-report=allowed replace-reports=denied; do
   assert_eq "sandbox: $expect" "$expect" "$(printf '%s\n' "$sandbox_out" | grep "^${expect%%=*}=")"
 done
 assert_eq "sandbox: named in the log" "1" "$(grep -c 'sandbox: default' "$rt/logs/sandboxed.log")"
@@ -911,6 +932,62 @@ run_dream same
 assert_eq "dream: the user's own edit is committed" "2" "$(commits)"
 rm -rf "$rt/memory"
 
+# with_timeout: stops a slow command, and leaves no timer behind a fast one
+cat > "$rt/agents/timer.sh" <<'TIMER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+with_timeout "$@"
+TIMER
+timer() { env -i HOME="$sbhome" PATH="/usr/bin:/bin" sh "$rt/agents/timer.sh" "$@"; }
+assert_eq "with_timeout: a fast command's output and exit code" "hi 0" "$({ timer 98761 echo hi; echo " $?"; } | tr -d '\n')"
+assert_eq "with_timeout: no timer left after a fast command" "0" "$(pgrep -f '^sleep 98761$' | wc -l | tr -d ' ')"
+assert_fail "with_timeout: a slow command is stopped" timer 1 sleep 98762
+assert_eq "with_timeout: the stopped command is gone" "0" "$(pgrep -f '^sleep 98762$' | wc -l | tr -d ' ')"
+
+# Ledger: an agent's own notes, fed back into its next prompt
+cat > "$rt/agents/keeper.sh" <<'KEEPER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+case "$1" in
+  add)  shift; for entry in "$@"; do ledger_add "$entry"; done ;;
+  seen) if printf '%s' "$2" | seen_before; then echo seen; else echo new; fi ;;
+  mark) printf '%s' "$2" | mark_seen ;;
+  *)    run_agent "the prompt" >/dev/null ;;
+esac
+KEEPER
+keeper() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner \
+    PATH="$rt/bin:/usr/bin:/bin" "$@"
+}
+rm -rf "$rt/ledger" "$rt/state"
+keeper sh "$rt/agents/keeper.sh"
+assert_eq "ledger: none, nothing in the prompt" "0" "$(grep -c 'Ledger' "$rt/out/stdin")"
+keeper sh "$rt/agents/keeper.sh" add "orc attack 6: floor 3 deaths 31% -> 22%" "two
+lines"
+assert_eq "ledger: one dated line per entry" "2" "$(grep -c '^20[0-9-]* [0-9:]*  ' "$rt/ledger/keeper.md")"
+assert_eq "ledger: line breaks become spaces" "1" "$(grep -c '  two lines$' "$rt/ledger/keeper.md")"
+keeper sh "$rt/agents/keeper.sh"
+assert_eq "ledger: in the agent's next prompt, before the task" \
+  "## Ledger|orc attack 6|two lines|## Task|the prompt" \
+  "$(grep -o '## Ledger\|orc attack 6\|two lines\|## Task\|^the prompt' "$rt/out/stdin" | tr '\n' '|' | sed 's/|$//')"
+keeper MACPILOT_AGENT_NAME=other sh "$rt/agents/keeper.sh"
+assert_eq "ledger: another agent does not see it" "0" "$(grep -c 'orc attack' "$rt/out/stdin")"
+keeper sh "$rt/agents/keeper.sh" add "$(head -c 900 /dev/zero | tr '\0' 'z')"
+assert_eq "ledger: a long entry is cut at 400" "400" "$(tail -1 "$rt/ledger/keeper.md" | tr -cd 'z' | wc -c | tr -d ' ')"
+i=0; while [ "$i" -lt 30 ]; do keeper sh "$rt/agents/keeper.sh" add "entry $i $(head -c 200 /dev/zero | tr '\0' 'q')"; i=$((i + 1)); done
+assert_ok "ledger: stays under its cap" test "$(wc -c < "$rt/ledger/keeper.md")" -le 4000
+assert_eq "ledger: the oldest entries are dropped, the newest kept" "0 1" \
+  "$(grep -c 'orc attack' "$rt/ledger/keeper.md" | tr '\n' ' ')$(grep -c 'entry 29 ' "$rt/ledger/keeper.md")"
+assert_eq "ledger: only whole lines are dropped" "0" "$(grep -vc '^20[0-9-]* [0-9:]*  ' "$rt/ledger/keeper.md")"
+
+# Seen before: the same input twice is skipped only once it was marked
+assert_eq "seen: nothing marked yet" "new" "$(keeper sh "$rt/agents/keeper.sh" seen abc)"
+keeper sh "$rt/agents/keeper.sh" mark abc
+assert_eq "seen: the marked input" "seen" "$(keeper sh "$rt/agents/keeper.sh" seen abc)"
+assert_eq "seen: a changed input" "new" "$(keeper sh "$rt/agents/keeper.sh" seen abd)"
+assert_eq "seen: kept per agent" "new" "$(keeper MACPILOT_AGENT_NAME=other sh "$rt/agents/keeper.sh" seen abc)"
+rm -rf "$rt/ledger"
+
 # ============================================================
 # 14. brief and checkin: speak only when there is something to say
 # ============================================================
@@ -1029,6 +1106,703 @@ assert_ok "week-ahead: an empty week is not an error" run_example week-ahead.sh 
 assert_eq "week-ahead: an empty week calls no model" "0" "$(calls)"
 assert_fail "week-ahead: an unreadable calendar fails" run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/missing.ics"
 assert_eq "week-ahead: an unreadable calendar notifies" "1" "$(curl_calls)"
+
+# ============================================================
+# 16. start_agent: one agent starts another scheduled job
+# =====================================================
+# ============================================================
+echo "--- start_agent ---"
+
+# The fake launchctl records its arguments and then runs the job the way
+# launchd would, as a separate process under its own label, so a circle of
+# agents really goes round. It gives up after 20 calls in case the cap fails.
+sa="$test_tmp/start"
+mkdir -p "$sa/lib" "$sa/config" "$sa/agents" "$sa/bin" "$sa/home"
+cp "$MACPILOT_DIR"/lib/*.sh "$sa/lib/"
+cat > "$sa/bin/launchctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$sa/launchctl.log"
+[ ! -e "$sa/launchd-fails" ] || { echo "Could not find service" >&2; exit 113; }
+[ "\$(grep -c '' "$sa/launchctl.log")" -lt 20 ] || exit 1
+MACPILOT_AGENT_NAME="\${2##*/com.macpilot.}" sh "$sa/agents/starter.sh"
+FAKE
+chmod +x "$sa/bin/launchctl"
+# Starts the label it is given. Run by launchd, without one, ping and pong
+# start each other and every other job does nothing.
+cat > "$sa/agents/starter.sh" <<'STARTER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+IFS="${CALLER_IFS-$IFS}"
+if [ $# -gt 0 ]; then start_agent "$1"; exit; fi
+case "$AGENT_NAME" in
+  ping) start_agent pong ;;
+  pong) start_agent ping ;;
+esac
+STARTER
+# start_from <caller> <label> [VAR=value ...]
+start_from() {
+  caller="$1"; target="$2"; shift 2
+  env -i HOME="$sa/home" PATH="$sa/bin:/usr/bin:/bin" MACPILOT_NOTIFY=false \
+    MACPILOT_AGENT_NAME="$caller" "$@" sh "$sa/agents/starter.sh" "$target"
+}
+launches() { if [ -f "$sa/launchctl.log" ]; then grep -c '' "$sa/launchctl.log"; else echo 0; fi; }
+reset_starts() { rm -rf "$sa/launchctl.log" "$sa/state" "$sa/logs"; }
+printf '%s\n' \
+  "caller | agents/starter.sh | daily 08:00" \
+  "worker | agents/starter.sh | daily 09:00" \
+  "other  | agents/starter.sh | daily 10:00" \
+  "ping   | agents/starter.sh | daily 11:00" \
+  "pong   | agents/starter.sh | daily 12:00" > "$sa/config/schedule"
+
+reset_starts
+assert_ok "start: a scheduled job is started" start_from caller worker
+assert_eq "start: launchd is asked for that job" "kickstart gui/$(id -u)/com.macpilot.worker" "$(cat "$sa/launchctl.log")"
+assert_eq "start: the caller's log says who started whom" "1" "$(grep -c '\] caller started worker$' "$sa/logs/caller.log")"
+
+# Refused before launchctl is called, with the reason in the caller's log
+reset_starts
+assert_fail "start: an unknown label is refused" start_from caller nope
+assert_eq "start: the refusal is logged" "1" "$(grep -c "caller did not start 'nope': not a job" "$sa/logs/caller.log")"
+assert_fail "start: an empty label is refused" start_from caller ""
+assert_fail "start: two labels in one argument are refused" start_from caller "worker other"
+assert_fail "start: an agent cannot start itself" start_from caller caller
+assert_eq "start: the self-start is logged" "1" "$(grep -c 'cannot start itself' "$sa/logs/caller.log")"
+cp "$sa/config/schedule" "$sa/config/schedule.saved"
+echo "bad label | agents/starter.sh | daily 13:00" >> "$sa/config/schedule"
+assert_fail "start: refused when a later line of config/schedule is broken" start_from caller worker
+assert_eq "start: the broken line is logged" "1" "$(grep -c "bad label: 'bad label'" "$sa/logs/caller.log")"
+rm "$sa/config/schedule"
+assert_fail "start: refused without config/schedule" start_from caller worker
+assert_eq "start: the missing schedule is logged" "1" "$(grep -c 'config/schedule not found' "$sa/logs/caller.log")"
+mv "$sa/config/schedule.saved" "$sa/config/schedule"
+assert_eq "start: no refusal reached launchctl" "0" "$(launches)"
+
+# The cap: per label, across callers and processes
+reset_starts
+for n in 1 2 3 4 5 6 7 8 9 10; do start_from caller worker >/dev/null 2>&1; done
+assert_eq "start: ten starts a day by default" "10" "$(launches)"
+assert_fail "start: the next one is refused" start_from caller worker
+assert_fail "start: for every caller" start_from ping worker
+assert_eq "start: the other caller was refused by the same cap" "1" "$(grep -c 'daily cap of 10 starts reached' "$sa/logs/ping.log")"
+assert_eq "start: over the cap, no launchctl call" "10" "$(launches)"
+assert_eq "start: the cap is logged" "1" "$(grep -c 'daily cap of 10 starts reached' "$sa/logs/caller.log")"
+assert_ok "start: another label has its own count" start_from caller other
+assert_ok "start: MACPILOT_START_CAP raises the cap" start_from caller worker MACPILOT_START_CAP=11
+reset_starts
+assert_fail "start: a cap of 0 refuses every start" start_from caller worker MACPILOT_START_CAP=0
+assert_fail "start: a cap that is not a number refuses" start_from caller worker MACPILOT_START_CAP=many
+assert_eq "start: neither reached launchctl" "0" "$(launches)"
+
+# A start that cannot be counted is refused (a folder sits where the counter goes)
+reset_starts
+mkdir -p "$sa/state/starts-worker-$(date +%Y-%m-%d)"
+assert_fail "start: refused when it cannot be counted" start_from caller worker
+assert_eq "start: and launchctl is not called" "0" "$(launches)"
+
+# A caller may be in the middle of splitting a list on commas
+reset_starts
+assert_ok "start: works whatever the caller's IFS is" start_from caller worker CALLER_IFS=,
+
+# Two agents that start each other stop at the cap
+reset_starts
+start_from pong ping MACPILOT_START_CAP=3 >/dev/null 2>&1 || true
+assert_eq "start: a circle of agents ends" "6" "$(launches)"
+
+# launchd turning the job down is an error, with its message in the log
+reset_starts
+touch "$sa/launchd-fails"
+assert_fail "start: a launchctl failure is returned" start_from caller worker
+assert_eq "start: launchctl's message is logged" "1" "$(grep -c 'Could not find service' "$sa/logs/caller.log")"
+assert_eq "start: no start is claimed" "0" "$(grep -c 'caller started' "$sa/logs/caller.log")"
+
+# ============================================================
+# 18. Drop folder: a signed file starts an agent
+# ============================================================
+echo "--- Drop folder ---"
+
+# The schedule form, with section 5's helpers
+write_schedule \
+  "drop  | agents/a.sh | watch ~/Cloud Docs/Mac & Pilot | DROP_FOLDER=~/Cloud Docs/Mac & Pilot" \
+  "plain | agents/a.sh | watch /tmp/drops" \
+  "quote | agents/a.sh | watch /tmp/It's \"mine\" <now> \$(x)"
+assert_eq "watch: ~ expanded, spaces and XML characters kept" "[\"$sd/home/Cloud Docs/Mac & Pilot\"]" "$(plist_value drop WatchPaths)"
+assert_eq "watch: an absolute path is kept" '["/tmp/drops"]' "$(plist_value plain WatchPaths)"
+assert_eq "watch: quotes and shell characters are kept" "/tmp/It's \"mine\" <now> \$(x)" "$(plist_text quote WatchPaths.0)"
+assert_eq "watch: starts are throttled" "30" "$(plist_text drop ThrottleInterval)"
+assert_eq "watch: no calendar" "0" "$(sched plist drop | grep -c StartCalendarInterval)"
+assert_eq "watch: variables still work" "$sd/home/Cloud Docs/Mac & Pilot" "$(plist_text drop EnvironmentVariables.DROP_FOLDER)"
+sched plist drop > "$sd/out.plist"
+assert_ok "watch: plutil -lint" plutil -lint "$sd/out.plist"
+for bad in "watch" "watch relative/path" "watching /tmp"; do
+  write_schedule "x | agents/a.sh | $bad"
+  assert_fail "rejected: $bad" sched plist x
+done
+
+# A private MacPilot with the real runner script, library, ask agent and
+# sandbox profile. The fake launchctl records each start, and runs ask the way
+# launchd would unless $dr/busy exists (a job that is already running). The
+# fake model keeps each prompt it gets with its environment, tries to write
+# where requests wait and to read the secret, and answers. Each fake command
+# also records the environment it was given, in $dr/env.log.
+dr="$test_tmp/dropped"
+df="$(cd "$test_tmp" && pwd -P)/Cloud Docs/Mac Pilot"
+drop_key="000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+mkdir -p "$dr/config/sandbox" "$dr/bin" "$dr/home" "$df"
+cp -R "$MACPILOT_DIR/lib" "$MACPILOT_DIR/examples" "$dr/"
+cp "$MACPILOT_DIR/config/sandbox/default.sb" "$dr/config/sandbox/"
+printf '%s\n' \
+  "drop  | lib/run-dropped.sh | watch $df" \
+  "ask   | examples/ask.sh    | hourly :20" \
+  "other | examples/ask.sh    | hourly :30" > "$dr/config/schedule"
+cat > "$dr/bin/launchctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$dr/launchctl.log"
+env >> "$dr/env.log"
+[ ! -e "$dr/busy" ] || exit 0
+MACPILOT_AGENT_NAME="\${2##*/com.macpilot.}" sh "$dr/examples/ask.sh" >/dev/null 2>&1
+FAKE
+cat > "$dr/bin/dropmodel" <<FAKE
+#!/bin/sh
+n=\$((\$(ls "$dr/tmp" | grep -c '^prompt-') + 1))
+{ cat; echo; env; cat "$dr/config/.env"; } > "$dr/tmp/prompt-\$n" 2>/dev/null
+try() { if ( eval "\$2" ) >/dev/null 2>&1; then echo "\$1=allowed"; else echo "\$1=denied"; fi; }
+{
+  try new-request  'mkdir -p "$dr/requests/other" && echo x > "$dr/requests/other/1-x.txt"'
+  try own-request  'echo x > "$dr/requests/ask/1-x.txt"'
+  try used-record  'echo x > "$dr/state/drop-used-x"'
+} > "$dr/tmp/attempts"
+echo "Answer \$n."
+echo "More detail."
+FAKE
+cat > "$dr/bin/curl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$dr/curl.log"
+env >> "$dr/env.log"
+FAKE
+cat > "$dr/bin/printenv" <<FAKE
+#!/bin/sh
+env >> "$dr/env.log"
+exec /usr/bin/printenv "\$@"
+FAKE
+printf '#!/bin/sh\nexit 0\n' > "$dr/bin/osascript"
+chmod +x "$dr/bin/"*
+
+# A clean start, with a working config/.env
+reset_drops() {
+  rm -rf "${dr:?}/logs" "${dr:?}/state" "${dr:?}/tmp" "${dr:?}/reports" "${dr:?}/requests" \
+    "${dr:?}/done" "${dr:?}/approved" "${dr:?}/inbox" "${dr:?}/launchctl.log" \
+    "${dr:?}/curl.log" "${dr:?}/env.log" "${dr:?}/busy" "${df:?}"
+  mkdir -p "$df"
+  printf '%s\n' "DROP_SECRET=$drop_key" "DROP_ALLOW=ask ghost" "DROP_FOLDER=$df" > "$dr/config/.env"
+  chmod 600 "$dr/config/.env"
+}
+# with_drops <script> [VAR=value ...]
+with_drops() {
+  script="$1"; shift
+  env -i HOME="$dr/home" NTFY_TOPIC=topic MACPILOT_RUNNER=dropmodel \
+    MACPILOT_RUNNER_ENV=DROP_SECRET \
+    PATH="$dr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$dr/$script" >/dev/null 2>&1
+}
+run_dropped() { with_drops lib/run-dropped.sh MACPILOT_AGENT_NAME=drop "$@"; }
+run_ask() { with_drops examples/ask.sh; }
+lines_in() { if [ -f "$1" ]; then grep -c '' "$1"; else echo 0; fi; }
+starts() { lines_in "$dr/launchctl.log"; }
+prompts() { ls "$dr/tmp" | grep -c '^prompt-'; }
+waiting() { find "$dr/requests" -type f | grep -c ''; }
+left() { ls -A "$df" | grep -c ''; }
+drop_log() { grep -c "$1" "$dr/logs/drop.log"; }
+now_iso() { date "$@" '+%Y-%m-%dT%H:%M:%S%z' | sed 's/\(..\)$/:\1/'; }
+sha() { shasum -a 256 | cut -d ' ' -f 1; }
+# inner_hash / sign_drop <secret> — sign $test_tmp/message the way the README
+# tells the Shortcut to, apart from the script that checks it
+inner_hash() { printf '%s\n' "$1" | cat - "$test_tmp/message" | sha; }
+sign_drop() { printf '%s\n%s' "$1" "$(inner_hash "$1")" | sha; }
+# drop <label> <time> <text> [secret] — saves a signed file, sets $signature
+drop() {
+  printf '%s\n%s\n%s' "$1" "$2" "$3" > "$test_tmp/message"
+  signature="$(sign_drop "${4:-$drop_key}")"
+  cp "$test_tmp/message" "$df/$signature.txt"
+}
+# rejected_because <what> <reason> — runs, and checks that the file was
+# refused for that reason and moved away, with nothing started or handed over
+rejected_because() {
+  run_dropped || true
+  assert_eq "drop: $1: rejected" "1" "$(drop_log "Rejected .*$2")"
+  assert_eq "drop: $1: nothing started, no request, file removed" "0 0 0" "$(starts) $(waiting) $(left)"
+}
+
+# The example in README.md, which the user checks their Shortcut against
+printf 'ask\n2026-12-12T12:09:00+01:00\nWhat is the tallest bridge?' > "$test_tmp/message"
+assert_eq "drop: README shows the right hashes for its example" "1 1" \
+  "$(grep -c "$(inner_hash "$drop_key")" "$MACPILOT_DIR/README.md") $(grep -c "$(sign_drop "$drop_key")" "$MACPILOT_DIR/README.md")"
+
+# An accepted request reaches the prompt, once
+reset_drops
+drop ask "$(now_iso)" "What is the tallest bridge? ñ 🌉"
+assert_ok "drop: a signed file is handled" run_dropped
+assert_eq "drop: the agent is started once" "kickstart gui/$(id -u)/com.macpilot.ask" "$(cat "$dr/launchctl.log")"
+assert_eq "drop: the text reaches the prompt" "1" "$(grep -c '^What is the tallest bridge? ñ 🌉$' "$dr/tmp/prompt-1")"
+assert_eq "drop: one model call, nothing left over" "1 0 0" "$(prompts) $(waiting) $(left)"
+assert_eq "ask: question and answer saved" "2" "$(grep -c -e '^\*\*Question:\*\* What is the tallest' -e '^Answer 1\.$' "$dr"/reports/ask-*.md)"
+assert_eq "ask: one notification with the answer" "1 1" "$(lines_in "$dr/curl.log") $(grep -c 'Answer 1\.' "$dr/curl.log")"
+assert_eq "sandbox: the model cannot forge a request or a record" "new-request=denied own-request=denied used-record=denied" \
+  "$(tr '\n' ' ' < "$dr/tmp/attempts" | sed 's/ $//')"
+assert_ok "drop: the environment of child commands was recorded" grep -q '^DROP_ALLOW=' "$dr/env.log"
+assert_eq "drop: the secret is nowhere but config/.env" "$dr/config/.env" "$(grep -rl "$drop_key" "$dr")"
+assert_ok "drop: an empty folder is quiet" run_dropped
+assert_eq "drop: an empty folder starts nothing" "1" "$(starts)"
+
+# The same file again
+cp "$test_tmp/message" "$df/$signature.txt"
+run_dropped || true
+assert_eq "drop: a replay is rejected, starts nothing, and is removed" "1 1 0" "$(drop_log 'Rejected .*used before') $(starts) $(left)"
+
+# No question waiting: no model call
+reset_drops
+assert_ok "ask: nothing waiting is not an error" run_ask
+assert_eq "ask: nothing waiting calls no model" "0" "$(prompts)"
+
+# The agent is already running: both requests wait, and its next run takes
+# them, oldest first
+reset_drops
+touch "$dr/busy"
+drop ask "$(now_iso)" "first"; run_dropped || true
+# As if it had been filed earlier: requests are taken in name order
+mv "$dr"/requests/ask/*.txt "$dr/requests/ask/1-first.txt"
+drop ask "$(now_iso)" "second"; run_dropped || true
+assert_eq "drop: requests wait while the agent is busy" "2" "$(waiting)"
+run_ask || true
+assert_eq "ask: takes every waiting request, oldest first" "first second" \
+  "$(cat "$dr/tmp/prompt-1" "$dr/tmp/prompt-2" | grep -x -e first -e second | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "ask: none is left" "0" "$(waiting)"
+
+# A request is only for the agent it names
+reset_drops
+touch "$dr/busy"
+drop ask "$(now_iso)" "for ask"; run_dropped || true
+with_drops examples/ask.sh MACPILOT_AGENT_NAME=other
+assert_eq "requests: another agent does not take it" "1 0" "$(waiting) $(prompts)"
+
+# Line endings are signed as they are: Windows ones and extra ones at the end
+# do not break the signature, but the label has to be exact
+reset_drops
+printf 'ask\n%s\r\nfirst\r\nlast\n\n' "$(now_iso)" > "$test_tmp/message"
+cp "$test_tmp/message" "$df/$(sign_drop "$drop_key").txt"
+run_dropped || true
+assert_eq "drop: a time with a Windows line ending is refused" "1 0" "$(drop_log 'not ISO 8601') $(starts)"
+reset_drops
+printf 'ask\n%s\nfirst\r\nlast\n\n' "$(now_iso)" > "$test_tmp/message"
+cp "$test_tmp/message" "$df/$(sign_drop "$drop_key").txt"
+run_dropped || true
+assert_eq "drop: line breaks at the end of the text are fine" "1 1" "$(starts) $(grep -c '^last$' "$dr/tmp/prompt-1")"
+
+# The file changes while it is being checked. swap_during <command> <script>
+# runs the script just before that command's first run; $file is the dropped
+# file.
+swap_during() {
+  mkdir -p "$dr/swap"
+  printf '#!/bin/sh\nfile="%s"\nif [ ! -e "%s" ]; then touch "%s"; %s; fi\nexec /usr/bin/%s "$@"\n' \
+    "$df/$signature.txt" "$dr/swap/ran" "$dr/swap/ran" "$2" "$1" > "$dr/swap/$1"
+  chmod +x "$dr/swap/$1"
+  run_dropped PATH="$dr/swap:$dr/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" || true
+  assert_ok "drop: swap during $1 happened" test -e "$dr/swap/ran"
+  rm -rf "${dr:?}/swap"
+}
+reset_drops; drop ask "$(now_iso)" "signed text"
+echo "someone else's words" > "$test_tmp/other.txt"
+swap_during head "ln -sf '$test_tmp/other.txt' \"\$file\""
+assert_eq "drop: swapped for a link before the read: refused" "1 0 0" "$(drop_log 'signature is wrong') $(starts) $(waiting)"
+assert_eq "drop: the link's target is untouched" "someone else's words" "$(cat "$test_tmp/other.txt")"
+reset_drops; drop ask "$(now_iso)" "signed text"
+swap_during head "echo more >> \"\$file\""
+assert_eq "drop: grown before the read: refused" "1 0" "$(drop_log 'signature is wrong') $(starts)"
+reset_drops; drop ask "$(now_iso)" "signed text"
+swap_during iconv "echo unsigned words > \"\$file\""
+assert_eq "drop: replaced after the read: only the signed text is used" "1 0" \
+  "$(grep -c '^signed text$' "$dr/tmp/prompt-1") $(grep -c 'unsigned words' "$dr/tmp/prompt-1")"
+
+# A file without text only starts the job
+reset_drops
+drop ask "$(now_iso)" ""
+run_dropped || true
+assert_eq "drop: no text: started, no model call" "1 0" "$(starts) $(prompts)"
+
+# Shell syntax in the text stays text
+reset_drops
+hostile="\$(touch $test_tmp/pwned) \`touch $test_tmp/pwned\`; touch $test_tmp/pwned
+\" ; touch $test_tmp/pwned # %s \\n ../../approved/x * '"
+drop ask "$(now_iso)" "$hostile"
+run_dropped || true
+assert_eq "drop: shell syntax is not run" "no" "$([ -e "$test_tmp/pwned" ] && echo yes || echo no)"
+printf '%s\n' "$hostile" > "$test_tmp/hostile"
+assert_eq "drop: shell syntax reaches the prompt unchanged" "2" "$(grep -cxFf "$test_tmp/hostile" "$dr/tmp/prompt-1")"
+assert_eq "drop: nothing is approved or proposed" "0" "$(ls "$dr/approved" "$dr/inbox" | grep -c '\.sh$')"
+
+# Refused, each for its own reason
+reset_drops; drop ask "$(now_iso)" "private words" "$(printf '%s' "$drop_key" | tr 0 f)"
+rejected_because "another secret" "signature is wrong"
+assert_eq "drop: a rejected file is kept in done/, its text in no log" "1 0" \
+  "$(ls "$dr/done" | grep -c '\.rejected$') $(grep -rl 'private words' "$dr/logs" "$dr/state" "$dr/curl.log" | grep -c '')"
+reset_drops; drop ask "$(now_iso)" "text"; printf ' and more' >> "$df/$signature.txt"
+rejected_because "text changed after signing" "signature is wrong"
+reset_drops; drop ask "$(now_iso)" "text"; mv "$df/$signature.txt" "$df/$(inner_hash "$drop_key").txt"
+rejected_because "a single hash" "signature is wrong"
+reset_drops; drop ask "$(now_iso -v-16M)" "text"
+rejected_because "signed 16 minutes ago" "outside the window"
+reset_drops; drop ask "$(now_iso -v+5M)" "text"
+rejected_because "signed in the future" "outside the window"
+reset_drops; drop ask "yesterday" "text"
+rejected_because "no time" "not ISO 8601"
+reset_drops; drop other "$(now_iso)" "text"
+rejected_because "label not allowed" "not in DROP_ALLOW"
+reset_drops; drop ghost "$(now_iso)" "text"
+rejected_because "label not scheduled" "not a job in config/schedule"
+reset_drops; drop "ask ghost" "$(now_iso)" "text"
+rejected_because "two labels" "not in DROP_ALLOW"
+reset_drops; drop ask "$(now_iso)" "text"; sed -i '' '/^DROP_ALLOW/d' "$dr/config/.env"
+rejected_because "nothing allowed by default" "not in DROP_ALLOW"
+reset_drops; drop ask "$(now_iso)" "text"
+mv "$df/$signature.txt" "$test_tmp/target.txt"; ln -s "$test_tmp/target.txt" "$df/$signature.txt"
+rejected_because "a symlink" "not a regular file"
+assert_ok "drop: a symlink's target is untouched" test -f "$test_tmp/target.txt"
+reset_drops; mkdir "$df/$signature.txt"
+rejected_because "a folder" "not a regular file"
+reset_drops; mkfifo "$df/$signature.txt"
+rejected_because "a pipe" "not a regular file"
+reset_drops; drop ask "$(now_iso)" "$(head -c 5000 /dev/zero | tr '\0' a)"
+rejected_because "a large file" "larger than 4096"
+reset_drops; drop ask "$(now_iso)" "$(printf 'bad \377\376 bytes')"
+rejected_because "a binary file" "not plain UTF-8"
+reset_drops; printf 'ask\n%s\na\0b' "$(now_iso)" > "$test_tmp/message"
+cp "$test_tmp/message" "$df/$(sign_drop "$drop_key").txt"
+rejected_because "a signed file with a zero byte" "signature is wrong"
+reset_drops; drop ask "$(now_iso)" "$(printf 'title \033]0;x\007')"
+rejected_because "control characters" "not plain UTF-8"
+reset_drops; echo hi > "$df/\$(touch x) holiday photo.txt"
+rejected_because "another app's file" "__touch_x__holiday_photo.txt: the name is not"
+
+reset_drops; drop ask "$(now_iso)" "text"; echo "bad label | examples/ask.sh | daily 08:00" >> "$dr/config/schedule"
+rejected_because "a mistake in the schedule" "not a job in config/schedule"
+sed -i '' '/^bad label/d' "$dr/config/schedule"
+
+# Names that would mean something to a shell are only names
+reset_drops
+for odd in "-rf" "*" "a
+b" " " "$signature.txt.txt" "${signature%?}g.txt" "$signature
+.txt"; do echo junk > "$df/$odd"; done
+run_dropped || true
+assert_eq "drop: odd names are refused and removed" "7 7 0 0" \
+  "$(drop_log 'Rejected .*the name is not') $(lines_in "$dr/logs/drop.log") $(left) $(starts)"
+
+# A text that cannot be filed is refused, and the files after it still run
+reset_drops; run_dropped || true
+: > "$dr/requests/ask"
+drop ask "$(now_iso)" "one"; drop ask "$(now_iso)" "two"
+run_dropped || true
+assert_eq "drop: a text that cannot be filed is refused and said so" "2 0 0" "$(drop_log 'could not be filed') $(starts) $(left)"
+
+# A folder nothing can be moved out of: the run ends, and starts the job once
+reset_drops; echo junk > "$df/junk"; drop ask "$(now_iso)" "text"; chmod 500 "$df"
+run_dropped || true; run_dropped || true
+chmod 700 "$df"
+assert_eq "drop: files that cannot be removed do not loop" "1 4" "$(starts) $(drop_log 'Could not move')"
+
+# Hidden files and iCloud placeholders are neither read nor removed
+reset_drops; touch "$df/.DS_Store" "$df/.$signature.txt.icloud"
+run_dropped || true
+assert_eq "drop: hidden files are ignored" "2 0" "$(left) $(lines_in "$dr/logs/drop.log")"
+
+# Limits: a flood of junk sends one notification, accepted files are counted,
+# and one run handles at most 100 files
+reset_drops
+for n in 1 2 3; do echo junk > "$df/junk $n.txt"; done
+run_dropped || true
+assert_eq "drop: three junk files, one notification" "3 1" "$(drop_log Rejected) $(lines_in "$dr/curl.log")"
+drop ask "$(now_iso)" "a real one"
+run_dropped DROP_CAP=1 || true
+assert_eq "drop: junk does not use up DROP_CAP" "1" "$(starts)"
+reset_drops
+for n in 1 2 3; do drop ask "$(now_iso)" "question $n"; done
+run_dropped DROP_CAP=2 || true
+assert_eq "drop: DROP_CAP holds and is logged" "2 1" "$(starts) $(drop_log 'daily cap of 2 files')"
+reset_drops
+n=0; while [ "$n" -lt 103 ]; do : > "$df/junk$n"; n=$((n + 1)); done
+run_dropped || true
+assert_eq "drop: one run handles 100 files" "3" "$(left)"
+
+# STOP holds everything
+reset_drops; drop ask "$(now_iso)" "text"; touch "$dr/STOP"
+assert_ok "drop: STOP exits 0" run_dropped
+assert_eq "drop: STOP leaves the file" "1 0" "$(left) $(starts)"
+rm -f "${dr:?}/STOP"
+run_dropped || true
+assert_eq "drop: after STOP the file is handled" "0 1" "$(left) $(starts)"
+
+# A bad setup turns the feature off and touches nothing
+off_because() {
+  assert_fail "drop: $1: fails" run_dropped
+  assert_eq "drop: $1: says why, touches nothing" "1 1 0" "$(drop_log "ERROR: .*$2") $(left) $(starts)"
+}
+reset_drops; drop ask "$(now_iso)" "text"; sed -i '' '/^DROP_SECRET/d' "$dr/config/.env"
+off_because "no secret" "DROP_SECRET"
+run_dropped || true
+assert_eq "drop: a bad setup notifies once a day" "1" "$(lines_in "$dr/curl.log")"
+reset_drops; drop ask "$(now_iso)" "text"; sed -i '' 's/^DROP_SECRET=.*/DROP_SECRET=abc123/' "$dr/config/.env"
+off_because "a short secret" "DROP_SECRET"
+assert_eq "drop: a bad secret is not logged" "0" "$(drop_log abc123)"
+reset_drops; drop ask "$(now_iso)" "text"; echo "DROP_WINDOW=forever" >> "$dr/config/.env"
+off_because "a window that is not a number" "whole numbers"
+reset_drops; drop ask "$(now_iso)" "text"; echo "DROP_WINDOW=43201" >> "$dr/config/.env"
+off_because "a window longer than used signatures are kept" "at most 43200"
+reset_drops; drop ask "$(now_iso)" "text"; chmod 000 "$df"
+assert_fail "drop: an unreadable folder fails" run_dropped
+chmod 700 "$df"
+assert_eq "drop: an unreadable folder says why" "1 1" "$(drop_log 'macOS does not let') $(left)"
+# By their real paths, so it is this rule that refuses them and not the one on links
+real_tmp="$(cd "$test_tmp" && pwd -P)"
+for folder in "$real_tmp/dropped/approved" "$real_tmp/DROPPED/approved" "$real_tmp/dropped" "$real_tmp"; do
+  reset_drops; mkdir -p "$dr/approved"; echo "echo no" > "$dr/approved/waiting.sh"
+  assert_fail "drop: refuses the folder ${folder#"$real_tmp"}/" run_dropped DROP_FOLDER="$folder"
+  assert_eq "drop: ${folder#"$real_tmp"}/ is untouched, and the log says why" "echo no 1" \
+    "$(cat "$dr/approved/waiting.sh") $(drop_log 'outside the MacPilot folder')"
+done
+
+# Whoever can write to iCloud Drive could replace the folder with a link
+reset_drops; mkdir -p "$test_tmp/precious"; echo mine > "$test_tmp/precious/file"
+rmdir "$df"; ln -s "$test_tmp/precious" "$df"
+assert_fail "drop: refuses a folder that is a link" run_dropped
+assert_eq "drop: a link: says why" "1" "$(drop_log 'not a link')"
+assert_eq "drop: the link's target is untouched" "mine" "$(cat "$test_tmp/precious/file")"
+
+# Rotation: a rejected file is kept for the full time however old it is, and
+# the record of a used signature outlives the window even at 0 days
+reset_drops; echo mine > "$df/old.txt"; touch -t 202001010000 "$df/old.txt"
+drop ask "$(now_iso)" "text"
+run_dropped || true
+touch -t "$(date -v-12H +%Y%m%d%H%M)" "$dr/state/drop-used-"*
+sh "$dr/lib/rotate-logs.sh" 0 >/dev/null
+assert_eq "rotate: an old rejected file is kept" "1" "$(ls "$dr/done" | grep -c 'old\.txt\.rejected$')"
+assert_eq "rotate: a used signature is remembered" "1" "$(ls "$dr/state" | grep -c '^drop-used-')"
+
+# Requests nobody took age out
+reset_drops; mkdir -p "$dr/requests/ask"
+touch -t 202001010000 "$dr/requests/ask/1-old.txt"; touch "$dr/requests/ask/2-new.txt"
+sh "$dr/lib/rotate-logs.sh" >/dev/null
+assert_eq "rotate: old requests are deleted, new ones kept" "2-new.txt" "$(ls "$dr/requests/ask")"
+=======
+# 17. Polling: a fetch that says whether anything changed
+# ============================================================
+echo "--- Polling ---"
+
+# A fake curl that acts as the server: $srv/body, $srv/etag and $srv/modified
+# are the page, and $srv/fail is an HTTP error status to answer with ("000"
+# for no connection). It answers 304 when sent back the validator it gave,
+# and puts a redirect's headers first, as curl -L does.
+srv="$rt/server"
+mkdir -p "$srv" "$rt/netbin"
+cat > "$rt/netbin/curl" <<FAKE
+#!/bin/sh
+srv="$srv"
+FAKE
+cat >> "$rt/netbin/curl" <<'FAKE'
+printf '%s\n' "$@" > "$srv/argv"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift ;;
+    -D) headers="${2#-}"; shift ;;
+    -H) case "$2" in
+          "If-None-Match: "*)     match="${2#*: }" ;;
+          "If-Modified-Since: "*) since="${2#*: }" ;;
+        esac
+        shift ;;
+  esac
+  shift
+done
+if [ -e "$srv/fail" ]; then
+  printf '%s' "$(cat "$srv/fail")"
+  [ "$(cat "$srv/fail")" = 000 ] && exit 3
+  exit 22
+fi
+etag="$(cat "$srv/etag" 2>/dev/null)"
+modified="$(cat "$srv/modified" 2>/dev/null)"
+status=200
+[ -n "$match$since" ] && [ "$match" = "$etag" ] && [ "$since" = "$modified" ] && status=304
+{
+  printf 'HTTP/1.1 302 Found\r\nETag: "redirect"\r\nLocation: /s3cr3t/page\r\n\r\n'
+  printf 'HTTP/2 %s\r\n' "$status"
+  [ -z "$etag" ] || printf 'etag: %s\r\n' "$etag"
+  [ -z "$modified" ] || printf 'Last-Modified: %s\r\n' "$modified"
+  printf '\r\n'
+} > "${headers:-/dev/stdout}"
+grep -rl s3cr3t "$srv/../state" >> "$srv/leaks"
+[ "$status" = 304 ] || [ ! -s "$srv/body" ] || cat "$srv/body" > "$out"
+printf '%s' "$status"
+FAKE
+chmod +x "$rt/netbin/curl"
+
+cat > "$rt/agents/poller.sh" <<'POLLER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+mode="$1"; shift
+case "$mode" in
+  bare)   fetch_changed "$@" ;;
+  # The reader goes away before the whole page was handed over
+  cut)    fetch_changed "$@" | true; mark_fetched "$1" ;;
+  # Another run of this agent fetches a newer page before this one is done
+  overlap)
+    fetch_changed "$@" >/dev/null
+    echo newer > "$SRV/body"
+    sh "$0" look "$@" >/dev/null
+    mark_fetched "$1" ;;
+  *)
+    page="$(fetch_changed "$@")" && status=0 || status=$?
+    [ "$mode" = look ] || mark_fetched "$1"
+    echo "$status:$page" ;;
+esac
+POLLER
+secret_url="https://calendar.example.com/private-s3cr3t/basic.ics"
+poller() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false SRV="$srv" ${poller_label:+MACPILOT_AGENT_NAME="$poller_label"} \
+    PATH="$rt/netbin:$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    sh "$rt/agents/poller.sh" "$@" 2>>"$rt/logs/poller.err"
+}
+# poll only fetches; handle also marks what it fetched, as a finished run does
+poll() { poller look feed "$secret_url" "$@"; }
+handle() { poller handle feed "$secret_url" "$@" >/dev/null; }
+leaks() { grep -rl s3cr3t "$rt/logs" "$rt/state"; cat "$srv/leaks"; }
+sent() { grep -c "^$1" "$srv/argv"; }
+new_server() { rm -rf "$srv"/*; reset_runs; printf 'one\n' > "$srv/body"; }
+
+# ETag
+new_server
+echo '"v1"' > "$srv/etag"
+assert_eq "fetch: the first time is new" "0:one" "$(poll)"
+assert_eq "fetch: nothing to send back the first time" "0" "$(sent If-)"
+assert_eq "fetch: has a time limit" "1" "$(sent --max-time)"
+assert_eq "fetch: not marked, so still new" "0:one" "$(poll)"
+assert_eq "fetch: not marked, no validator sent" "0" "$(sent If-)"
+handle
+assert_eq "fetch: marked, unchanged" "3:" "$(poll)"
+assert_eq "fetch: the ETag is sent back, not the redirect's" "1" "$(sent 'If-None-Match: "v1"$')"
+printf 'two\n' > "$srv/body"; echo '"v2"' > "$srv/etag"
+assert_eq "fetch: a changed page is new" "0:two" "$(poll)"
+poll >/dev/null
+assert_eq "fetch: not marked, the old validator is kept" "1" "$(sent 'If-None-Match: "v1"$')"
+handle
+assert_eq "fetch: the changed page marked" "3:" "$(poll)"
+assert_eq "fetch: kept per name" "0:two" "$(poller look other "$secret_url")"
+poller_label=another
+assert_eq "fetch: kept per agent" "0:two" "$(poll)"
+poller_label=""
+
+# An error is neither new nor unchanged, and forgets nothing
+for fail in 500 404 000; do
+  echo "$fail" > "$srv/fail"
+  assert_eq "fetch: status $fail is a failure" "1:" "$(poll)"
+  poller bare feed "$secret_url" >/dev/null
+  assert_eq "fetch: status $fail is a failure under set -e" "1" "$?"
+done
+handle
+rm -f "$srv/fail"
+assert_eq "fetch: still unchanged after an error" "3:" "$(poll)"
+assert_ok "fetch: the failure names the fetch" grep -q 'Could not fetch feed (HTTP status 500' "$rt/logs/poller.err"
+printf 'three\n' > "$srv/body"; echo '"v3"' > "$srv/etag"
+poll >/dev/null
+echo 500 > "$srv/fail"; handle; rm -f "$srv/fail"
+assert_eq "fetch: marking after a failure does not skip a page never handled" "0:three" "$(poll)"
+handle
+
+# Another address or other options: the old validators do not apply
+assert_eq "fetch: another address, same body: unchanged" "3:" "$(poller look feed https://example.com/b)"
+assert_eq "fetch: another address: no validator sent" "0" "$(sent If-)"
+assert_eq "fetch: options reach curl" "1" "$(poll -A MacPilot >/dev/null; sent MacPilot)"
+assert_eq "fetch: a bad name is a failure" "1:" "$(poller look ../feed "$secret_url")"
+assert_eq "fetch: name and address swapped is a failure" "1:" "$(poller look "$secret_url" feed)"
+
+assert_eq "fetch: no log or state file holds an address, even during a fetch or after an error" "" "$(leaks)"
+
+# Last-Modified only
+new_server
+echo 'Sat, 12 Dec 2026 10:00:00 GMT' > "$srv/modified"
+handle
+assert_eq "fetch: Last-Modified, unchanged" "3:" "$(poll)"
+assert_eq "fetch: Last-Modified is sent back" "1" "$(sent 'If-Modified-Since: Sat, 12 Dec 2026 10:00:00 GMT$')"
+
+# No validators: the body is compared
+new_server
+assert_eq "fetch: no validators, new" "0:one" "$(poll)"
+assert_eq "fetch: no validators, not marked, still new" "0:one" "$(poll)"
+handle
+assert_eq "fetch: no validators, unchanged" "3:" "$(poll)"
+printf 'two\n' > "$srv/body"
+assert_eq "fetch: no validators, changed" "0:two" "$(poll)"
+: > "$srv/body"
+assert_eq "fetch: an empty page is new, not a failure" "0:" "$(poll)"
+
+
+# Only the page this run was given in full can be marked
+new_server
+poller overlap feed "$secret_url"
+assert_eq "fetch: a run does not mark a page another run fetched" "0:newer" "$(poll)"
+new_server
+head -c 500000 /dev/zero | tr '\0' 'x' > "$srv/body"
+poller cut feed "$secret_url"
+assert_eq "fetch: a page cut off on the way is not marked" "0" "$(poll | head -c 1)"
+
+assert_eq "fetch: still no address in a log or state file" "" "$(leaks)"
+assert_eq "fetch: no page left behind" "" "$(ls "$rt/state" | grep '@body\|@headers')"
+
+# triage-github: the model sees the issues only when they changed
+cp "$MACPILOT_DIR/examples/triage-github.sh" "$rt/examples/"
+cat > "$rt/bin/gh" <<FAKE
+#!/bin/sh
+case "\$1" in
+  auth)  [ ! -e "$srv/signed-out" ] ;;
+  issue) [ ! -e "$srv/fail" ] && cat "$srv/issues" ;;
+esac
+FAKE
+# A fake model that counts its calls and, unless told not to, writes the report
+cat > "$rt/bin/triager" <<FAKE
+#!/bin/sh
+echo call >> "$rt/reports/speaker-calls"
+report="\$(sed -n 's/^Report path: //p')"
+[ "\$SAY" = "no report" ] || echo "triaged" > "\$report"
+echo "\${SAY:-done}"
+FAKE
+chmod +x "$rt/bin/gh" "$rt/bin/triager"
+triage() { run_example triage-github.sh MACPILOT_RUNNER=triager MACPILOT_PING_CAP=99 GITHUB_REPO=owner/repo "$@"; }
+new_server
+echo '[{"number":1,"title":"Crash"}]' > "$srv/issues"
+assert_fail "triage: a failed run fails" triage MACPILOT_RUNNER=false
+assert_ok "triage: tried again after a failed run" triage
+assert_eq "triage: tried again, the model is called" "1" "$(calls)"
+triage
+assert_eq "triage: same issues, no second call" "1" "$(calls)"
+triage MACPILOT_AGENT_NAME=triage-other
+assert_eq "triage: each label has its own report" "2" "$(ls "$rt/reports" | grep -c '\.md$')"
+assert_eq "triage: each label calls the model for itself" "2" "$(calls)"
+rm -f "$rt/reports/speaker-calls"; echo call > "$rt/reports/speaker-calls"
+echo '[{"number":2,"title":"Slow"},{"number":1,"title":"Crash"}]' > "$srv/issues"
+triage
+assert_eq "triage: a new issue calls the model again" "2" "$(calls)"
+
+# An answer without a report, even with one from earlier in the day, is not done
+echo '[{"number":3,"title":"Leak"}]' > "$srv/issues"
+touch -t 202001010000 "$rt"/reports/*.md
+assert_fail "triage: no report written is a failure" triage SAY="no report"
+triage
+assert_eq "triage: tried again after a run that wrote no report" "4" "$(calls)"
+rm -f "$rt/reports/speaker-calls"; printf 'call\ncall\n' > "$rt/reports/speaker-calls"
+rm -f "$rt/out/curl"; touch "$srv/fail"
+assert_fail "triage: a failed fetch fails" triage
+assert_fail "triage: a failed fetch is not remembered as seen" triage
+assert_eq "triage: failed fetches notify once and call no model" "1 2" "$(curl_calls) $(calls)"
+touch "$srv/signed-out"; triage; rm -f "$srv/signed-out"; triage
+assert_eq "triage: each problem notifies once a day, also when they alternate" "2" "$(curl_calls)"
+rm -f "$srv/fail" "$rt/out/curl"; echo '[]' > "$srv/issues"
+triage; triage
+assert_eq "triage: no open issues is said once, with no model" "1 2" "$(curl_calls) $(calls)"
 
 # ============================================================
 # Summary

@@ -20,9 +20,10 @@ mkdir -p "$MACPILOT_DIR/logs"
 mkdir -p "$MACPILOT_DIR/reports"
 mkdir -p "$MACPILOT_DIR/tmp"
 mkdir -p "$MACPILOT_DIR/state"
+mkdir -p "$MACPILOT_DIR/ledger"
 
 # Restrict permissions on dirs that may contain sensitive output
-chmod 700 "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/tmp" "$MACPILOT_DIR/state"
+chmod 700 "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/tmp" "$MACPILOT_DIR/state" "$MACPILOT_DIR/ledger"
 
 # Enforce restrictive permissions on .env (contains API keys)
 if [ -f "$MACPILOT_DIR/config/.env" ]; then
@@ -37,11 +38,15 @@ chmod 700 "$MACPILOT_DIR/memory"
 for script in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/examples/*.sh; do
   [ -f "$script" ] && chmod +x "$script"
 done
-chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh "$MACPILOT_DIR"/lib/run-approved.sh
+chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh "$MACPILOT_DIR"/lib/run-approved.sh "$MACPILOT_DIR"/lib/run-dropped.sh
 
 # The approval queue: proposals wait in inbox/, run from approved/, end in done/
 mkdir -p "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
 chmod 700 "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
+
+# Requests wait in requests/ until the agent they are for takes them
+mkdir -p "$MACPILOT_DIR/requests"
+chmod 700 "$MACPILOT_DIR/requests"
 
 # Every label in config/schedule. A mistake in the file stops here, before
 # anything in launchd changes.

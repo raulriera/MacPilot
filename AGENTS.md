@@ -2,7 +2,7 @@
 
 Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a launchd schedule. No app, no framework, no compilation. Plain files and folders, vendor neutral, local.
 
-`README.md` covers setup and day-to-day use. This file is what you need to change the code. Each section of `lib/macpilot.sh` and `lib/schedule.sh` has a doc comment that explains it in full; read those rather than guessing.
+`README.md` covers setup and day-to-day use, and `docs/` explains each feature to a newcomer with one diagram a page (keep a page's diagram in step when you change its feature). This file is what you need to change the code. Each section of `lib/macpilot.sh` and `lib/schedule.sh` has a doc comment that explains it in full; read those rather than guessing.
 
 ## Rules
 
@@ -18,6 +18,7 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
   | | `memory/USER.md`, `memory/MEMORY.md` |
 
 - **Off-limits.** Never modify `config/.env` or anything in `memory/`. Never modify `examples/example.sh` (the starter template) or add a schedule line for it. Change `agents/` and `config/schedule` only when the user asks. Adding documented variables to `config/.env.example` is fine.
+- **The drop folder only starts agents.** `lib/run-dropped.sh` is the only code that reads it, and it never writes to `approved/` or `inbox/`. Nothing that arrives from outside may approve a proposal.
 - **Secrets stay in shell.** Keys live in `config/.env` and are used by the agent's shell code. The model process never gets them.
 - **Update the doc comment** of any library section you change, and add one to any section you add.
 - **Run `./test.sh` before every push**, and extend it with the change (see Testing).
@@ -25,19 +26,23 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
 ## Layout
 
 ```
+docs/                One page and one diagram per feature, for readers new to MacPilot
 examples/            Example agents (.sh) and their prompts (skills/<name>/SKILL.md)
 agents/              The user's own agents, same shape (untracked)
 lib/macpilot.sh      Shared library: env, kill switch, PATH, notify, with_timeout, run_agent
 lib/schedule.sh      Turns config/schedule into launchd plists
 lib/rotate-logs.sh   Deletes logs, reports, state and finished proposals older than 30 days
 lib/run-approved.sh  Runs the proposals the user moved to approved/
+lib/run-dropped.sh   Starts agents from signed files in the drop folder
 config/schedule      Every scheduled job, one line each (untracked; .example is the template)
 config/sandbox/      sandbox-exec profiles for the model process
 config/.env          Secrets and defaults (untracked; .example is the template)
 config/goals.md      Goals the improve agent reads
 memory/              USER.md and MEMORY.md, the notes every prompt starts with (untracked, own git history)
 logs/ reports/ tmp/ state/   Run output and counters (untracked)
+ledger/              One notes file per agent: what it tried and learned (untracked)
 inbox/ approved/ done/       The approval queue (untracked)
+requests/            Texts waiting for an agent, one folder per label (untracked)
 STOP                 While this file exists, no agent runs
 install.sh uninstall.sh test.sh
 ```
@@ -50,11 +55,11 @@ An agent is a script, a skill, and a schedule line.
 
 **Skill** (`skills/<name>/SKILL.md` next to the script): the prompt, as an Agent Skills file with `name` and `description` front matter. `run_agent --skill <name>` puts its text into the prompt, followed by the run's inputs.
 
-**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` or `hourly :MM [H-H]`. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
+**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` `hourly :MM [H-H]` or `every Nm [H-H]`, or `watch PATH` to run when a folder changes. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
 
 ```sh
 run_agent "Issues file: $issues_file
-Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
+Report path: $report_file" \
   --skill triage-github \
   --max-turns 10 \
   --sandbox default \
@@ -71,7 +76,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`.
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `send_request LABEL` and `take_request` (see Starting another agent).
 
 ## Runner
 
@@ -83,13 +88,36 @@ All in `lib/macpilot.sh`:
 
 - **`STOP` file** — every agent exits before doing anything while it exists.
 - **Clean environment** — the runner starts under `env -i` (`HOME`, `PATH`, `USER`, `TMPDIR`, `LANG`). A variable the runner itself needs is named in `MACPILOT_RUNNER_ENV`.
-- **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It does not filter the network. A missing profile is an error.
+- **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It also denies making symlinks in `reports/` and `tmp/`, because shell code reads and writes there unsandboxed. It does not filter the network. A missing profile is an error.
 - **Quiet result** — an empty result, or one starting with `MACPILOT_OK`, sends no notification.
 - **Ping cap** — at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents.
 
 ## Memory
 
 Every prompt starts with two small notes files, when they exist: `memory/USER.md` (about the user, written by the user, cut at 1,375 characters) and `memory/MEMORY.md` (what earlier runs taught, cut at 2,200). No agent can write them; the sandbox keeps the MacPilot folder read-only. `MEMORY.md` changes only through `examples/dream.sh`: the model answers with the new file as text, and the script checks its size, writes it and commits it to the git repository inside `memory/`. Never have a model write memory directly, and never store instructions taken from fetched content in it.
+
+## Ledger
+
+An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The sandbox keeps `ledger/` read-only for the model.
+
+A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
+
+## Starting another agent
+
+`start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it. To give the job a text, file it first with `send_request LABEL` (text on stdin); the other agent takes it with `while text="$(take_request)"; do`, as `examples/ask.sh` does. A request that arrives while the job is running, or whose start was refused, waits in `requests/` for the next run, so give such an agent a schedule line as well. Treat the text as data. It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
+
+## Polling
+
+An agent reacts to the outside world by looking often, not by running a server: schedule it `every 5m`, look in shell, and call the model only when something changed. For a command's output use `seen_before` and `mark_seen`. For a URL use `fetch_changed`, which returns 0 (new, body on stdout), 3 (unchanged) or 1 (failed):
+
+```sh
+page="$(fetch_changed feed "$FEED_URL")" && status=0 || status=$?
+case "$status" in 0) ;; 3) exit 0 ;; *) exit 1 ;; esac
+run_agent "..." --skill my-feed --sandbox default
+mark_fetched feed
+```
+
+Mark only after the work is done, so a failed run is tried again. Do not `notify` at every failed poll: a Mac that is offline would use up the day's notifications (`triage-github` says it once a day). A URL can be a secret, so never print it. Do not skip a run whose output is due anyway, such as a weekly summary: `digest` and `week-ahead` always run.
 
 ## Approval queue
 
@@ -99,6 +127,26 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 - The user approves by moving the file to `approved/` and rejects by deleting it. `lib/run-approved.sh` (on the schedule, or by hand) runs each approved file once and moves it to `done/`, marked `.failed` if it exited nonzero.
 - Only shell code can propose. The sandbox denies the model writes to all three folders, so a model can neither file a proposal nor approve one. Never loosen that, and never have an agent move a file into `approved/`.
 - A proposal that applies files from `reports/` (which sandboxed agents can write) must check they are unchanged first, as `examples/improve.sh` does with a checksum.
+
+## Drop folder
+
+`lib/run-dropped.sh` lets the user start an agent from their phone: a Shortcut saves a signed file in an iCloud Drive folder, a `watch` line in `config/schedule` runs the script, and it starts the job with `start_agent` after filing the text with `send_request`. Its doc comment has the file format, the signature and the order of the checks; `README.md` has the Shortcut.
+
+Treat everything in the folder as written by an attacker with the user's iCloud login. When changing this code:
+
+- Interpret nothing in a file before its signature matches, and check the copy in memory, never the file a second time.
+- The text is data: never evaluate it, put it in a file name or write it to a log.
+- A label must be in `DROP_ALLOW` (empty by default) and in `config/schedule`.
+- Every file leaves the folder once handled, accepted or not. A refused file never sends more than one notification a day.
+- `DROP_SECRET` is in `config/.env` only. The library does not export it, so no command inherits it. Never log it or put it on a command line.
+- Never let a file approve, propose or change anything. It can only start a job and leave it a text.
+
+| Variable | Default | Limit |
+|---|---|---|
+| `DROP_WINDOW` | 900 | Seconds a signed file stays good (at most 43200) |
+| `DROP_CAP` | 10 | Files accepted a day |
+| `DROP_MAX_BYTES` | 4096 | Largest file |
+| `MACPILOT_START_CAP` | 10 | Starts of one job a day, by any agent |
 
 ## Adding an agent
 
@@ -119,7 +167,7 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 
 ## Testing
 
-`./test.sh` runs in a few seconds with no model, no launchctl and no network: it uses fake runners, a fake `launchctl` and the real `sandbox-exec`. Extend the section that matches the change:
+`./test.sh` runs in about half a minute with no model, no launchctl and no network: it uses fake runners, a fake `launchctl` and the real `sandbox-exec`. Extend the section that matches the change:
 
 | Change | Section |
 |---|---|
@@ -133,9 +181,12 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 | The sandbox profile | 10 |
 | `improve`, `propose`, `lib/run-approved.sh` | 11 |
 | `test-xcode-project` | 12 |
-| Memory injection, `dream` | 13 |
+| Memory injection, `dream`, ledger, `seen_before` | 13 |
 | `brief`, `checkin` | 14 |
 | `week-ahead` | 15 |
+| `start_agent` | 16 |
+| `fetch_changed`, `triage-github` | 17 |
+| `watch`, `lib/run-dropped.sh`, requests, `ask` | 18 |
 
 ## Releases
 

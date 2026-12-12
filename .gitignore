@@ -9,6 +9,8 @@ memory/
 inbox/
 approved/
 done/
+ledger/
+requests/
 STOP
 .DS_Store
 *.profraw

@@ -14,6 +14,9 @@ set -e
 # memory/ holds the two notes files every prompt starts with, and the two
 # CAP values are their size limits in characters (see Run agent).
 # inbox/, approved/ and done/ are the approval queue (see Propose).
+# requests/ holds text waiting for an agent (see Requests).
+# ledger/ holds one notes file per agent, and MACPILOT_LEDGER_CAP is its size
+# limit (see Ledger).
 umask 077
 
 MACPILOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -25,12 +28,16 @@ MACPILOT_MEMORY="$MACPILOT_DIR/memory"
 MACPILOT_INBOX="$MACPILOT_DIR/inbox"
 MACPILOT_APPROVED="$MACPILOT_DIR/approved"
 MACPILOT_DONE="$MACPILOT_DIR/done"
+MACPILOT_LEDGER="$MACPILOT_DIR/ledger"
+MACPILOT_REQUESTS="$MACPILOT_DIR/requests"
+MACPILOT_LEDGER_CAP=4000
 MACPILOT_MEMORY_CAP=2200
 MACPILOT_USER_CAP=1375
 MACPILOT_ENV="$MACPILOT_DIR/config/.env"
 
 mkdir -p "$MACPILOT_LOGS" "$MACPILOT_REPORTS" "$MACPILOT_TMP" "$MACPILOT_STATE" \
-  "$MACPILOT_INBOX" "$MACPILOT_APPROVED" "$MACPILOT_DONE"
+  "$MACPILOT_INBOX" "$MACPILOT_APPROVED" "$MACPILOT_DONE" "$MACPILOT_LEDGER" \
+  "$MACPILOT_REQUESTS"
 
 AGENT_NAME="${MACPILOT_AGENT_NAME:-$(basename "$0" .sh)}"
 
@@ -55,6 +62,15 @@ fi
 # Warns if .env has loose file permissions (should be 600 since it holds secrets).
 # These variables are for the agent's own shell code. The model runner does
 # not inherit them (see Run agent).
+#
+# DROP_SECRET signs the requests that start agents (see lib/run-dropped.sh), so
+# it stays a plain shell variable: no command an agent runs inherits it, and
+# MACPILOT_RUNNER_ENV cannot pass it to a model.
+
+_secret="${DROP_SECRET:-}"
+unset DROP_SECRET
+DROP_SECRET="$_secret"
+unset _secret
 
 if [ -f "$MACPILOT_ENV" ]; then
   env_perms="$(stat -f '%Lp' "$MACPILOT_ENV" 2>/dev/null || stat -c '%a' "$MACPILOT_ENV" 2>/dev/null)"
@@ -79,7 +95,9 @@ if [ -f "$MACPILOT_ENV" ]; then
       "~/"*) value="$HOME/${value#"~/"}" ;;
       "~")   value="$HOME" ;;
     esac
-    if ! printenv "$key" >/dev/null 2>&1; then
+    if [ "$key" = DROP_SECRET ]; then
+      DROP_SECRET="${DROP_SECRET:-$value}"
+    elif ! printenv "$key" >/dev/null 2>&1; then
       export "$key=$value"
     fi
   done < "$MACPILOT_ENV"
@@ -153,9 +171,9 @@ sync_repo() {
 #
 # A daily cap (MACPILOT_PING_CAP, default 5) limits notifications across all
 # agents, failures included, so a misbehaving schedule cannot flood the phone.
-# Each one sent adds a line to state/pings-<date>. The first notification over
-# the cap is replaced by a single "cap reached" notice; the rest of the day is
-# silent. Every suppressed notification is written to the agent's log.
+# Each one sent is counted in state/pings-<date> (see Daily count).
+# The first notification over the cap is replaced by a single "cap reached"
+# notice; the rest of the day is silent. Every suppressed notification is written to the agent's log.
 #
 # Inputs are sanitized: newlines stripped (prevents HTTP header injection),
 # quotes/backslashes escaped (prevents AppleScript injection).
@@ -171,9 +189,7 @@ notify() {
 
   # Daily cap
   ping_cap="${MACPILOT_PING_CAP:-5}"
-  ping_file="$MACPILOT_STATE/pings-$(date +%Y-%m-%d)"
-  pings_sent="$(wc -l < "$ping_file" 2>/dev/null || echo 0)"
-  pings_sent=$((pings_sent + 0))
+  pings_sent="$(daily_count pings)"
   if [ "$pings_sent" -ge "$ping_cap" ]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] Notification suppressed (daily cap $ping_cap): $title: $message" >> "$MACPILOT_LOGS/$AGENT_NAME.log"
     [ "$pings_sent" -eq "$ping_cap" ] || return 0
@@ -181,7 +197,7 @@ notify() {
     message="Daily notification cap ($ping_cap) reached. The rest of today's results are in logs/ only."
     priority="default"
   fi
-  echo "$AGENT_NAME" >> "$ping_file"
+  daily_add pings
 
   # ntfy.sh push notification
   if [ -n "$NTFY_TOPIC" ]; then
@@ -236,6 +252,154 @@ propose() {
   echo "$_file"
 }
 
+# --- Daily count ---
+# Counts how often something happened today, across all agents and their
+# separate processes. It is what every daily cap is built on (see Notify and
+# Start agent).
+#
+# daily_add NAME counts one more; daily_count NAME prints today's number, 0
+# when there is none. The count is the number of lines in state/NAME-<date>,
+# each holding the name of the agent that added it. It starts again at
+# midnight, and log rotation deletes old files. The sandbox keeps state/
+# read-only for the model, so a model cannot reset a count. Nothing locks the
+# file between reading and adding: agents that reach a cap at the same moment
+# can each pass it once, and every one of them is counted.
+#
+# Usage: daily_add NAME
+#        daily_count NAME
+
+daily_add() {
+  echo "$AGENT_NAME" >> "$MACPILOT_STATE/$1-$(date +%Y-%m-%d)"
+}
+
+daily_count() {
+  echo $(($(cat "$MACPILOT_STATE/$1-$(date +%Y-%m-%d)" 2>/dev/null | wc -l)))
+}
+
+# --- Notify daily ---
+# notify, at most once a day for each KEY. For a problem that can come back
+# many times a day and is not worth more than one of the day's notifications
+# (see Notify). The count is state/notices-KEY-<date> (see Daily count). The
+# caller still logs every occurrence.
+#
+# Usage: notify_daily KEY "title" "message" [priority]
+
+notify_daily() {
+  [ "$(daily_count "notices-$1")" -eq 0 ] || return 0
+  daily_add "notices-$1"
+  shift
+  notify "$@"
+}
+
+# --- Requests ---
+# Hands a text from one agent's shell code to another agent, usually just
+# before start_agent. Each request is a file, requests/<label>/<time>-<random>.txt,
+# and waits there until that agent takes it, so a request that arrives while
+# the agent is already running is not lost.
+#
+# send_request LABEL files stdin as a request for that agent. LABEL must be a
+# label from config/schedule. take_request prints the oldest request for the
+# calling agent and removes it, or returns 1 when there is none. Requests
+# filed in the same second have no set order. The request is gone once taken:
+# a run that fails afterwards does not get it again.
+#
+# An agent that takes requests does so in a loop, until there is none. One can
+# still arrive between the last look and the end of the run, or find its
+# start refused, so give the agent a schedule line that looks now and then.
+#
+# The text is data from outside: never evaluate it, use it in a file name or
+# pass it to a shell. Only shell code can file a request: the sandbox keeps
+# requests/ read-only for the model, so a model cannot ask another agent for
+# anything. Log rotation deletes requests nobody took.
+#
+# Usage: printf '%s\n' "$text" | send_request LABEL
+#        while request="$(take_request)"; do ... done
+
+send_request() {
+  mkdir -p "$MACPILOT_REQUESTS/$1" || return 1
+  # Written under another name first, so a half written request is never taken
+  _request="$(mktemp "$MACPILOT_REQUESTS/$1/$(date +%s)-XXXXXXXX")" || return 1
+  cat > "$_request" && mv "$_request" "$_request.txt"
+}
+
+take_request() {
+  for _request in "$MACPILOT_REQUESTS/$AGENT_NAME"/*.txt; do
+    # Renaming it first means two runs never take the same request
+    mv "$_request" "${_request%.txt}.taken" 2>/dev/null || continue
+    cat "${_request%.txt}.taken"
+    rm -f "${_request%.txt}.taken"
+    return 0
+  done
+  return 1
+}
+
+# --- Is scheduled ---
+# Succeeds when LABEL is a job in config/schedule. lib/schedule.sh reads the
+# file (its check, which is plist without the output): it fails for a label
+# that is not there, for a missing schedule, for a mistake in any label and
+# for a mistake in the job's own line. Its message goes to the agent's log.
+#
+# Usage: is_scheduled LABEL
+
+is_scheduled() {
+  "$MACPILOT_DIR/lib/schedule.sh" check "$1" 2>> "$MACPILOT_LOGS/$AGENT_NAME.log"
+}
+
+# --- Start agent ---
+# Lets one agent's shell code start another scheduled job now instead of
+# waiting for its time. start_agent LABEL asks launchd to run the installed
+# job com.macpilot.LABEL, so the job gets exactly the label and variables its
+# line in config/schedule gave it when install.sh last ran. It takes no
+# arguments for the job and does not wait for it: success means launchd
+# accepted the request, not that the job worked. launchd runs one copy of a
+# job at a time and does not queue requests: when the job is already running,
+# start_agent succeeds (and counts) but there is no second run, so a job
+# should look for new work again before it ends.
+#
+# A start is refused, before launchctl is called, when:
+#   - LABEL is not a job in config/schedule (see Is scheduled)
+#   - LABEL is the calling agent itself
+#   - LABEL was already started MACPILOT_START_CAP times today (default 10)
+# The cap is what stops agents that start each other in a circle. It counts
+# the starts of each label by all agents together (state/starts-<label>-<date>,
+# see Daily count); runs on the job's own schedule are not counted. A start is
+# counted before launchctl is called, so one that launchd turns down counts
+# too. The cap is read from the calling agent's environment: config/.env for
+# all agents, or the caller's line in config/schedule. 0 refuses every start.
+#
+# Every start, and every refusal with its reason, is a line in the calling
+# agent's log. A refused or failed start returns nonzero, which ends a script
+# running under set -e: add "|| true" when the rest should go on.
+#
+# The STOP file needs no check here. An agent started while it exists exits on
+# its own, as it does on its schedule (see Kill switch).
+#
+# Usage: start_agent LABEL
+
+start_agent() {
+  _log="$MACPILOT_LOGS/$AGENT_NAME.log"
+  _start_cap="${MACPILOT_START_CAP:-10}"
+
+  # The cap test is written so that a cap that is not a number refuses
+  if ! is_scheduled "$1"; then
+    _reason="not a job in config/schedule"
+  elif [ "$1" = "$AGENT_NAME" ]; then
+    _reason="an agent cannot start itself"
+  elif ! [ "$(daily_count "starts-$1")" -lt "$_start_cap" ]; then
+    _reason="daily cap of $_start_cap starts reached"
+  elif ! daily_add "starts-$1"; then
+    _reason="could not count the start in state/"
+  elif ! launchctl kickstart "gui/$(id -u)/com.macpilot.$1" >> "$_log" 2>&1; then
+    _reason="launchctl failed (is the job installed? run ./install.sh)"
+  else
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $AGENT_NAME started $1" >> "$_log"
+    return 0
+  fi
+
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $AGENT_NAME did not start '$1': $_reason" | tee -a "$_log" >&2
+  return 1
+}
+
 # --- First bytes ---
 # Cuts stdin to at most N bytes without leaving half a character at the end:
 # head counts bytes, and iconv -c drops a trailing partial UTF-8 sequence.
@@ -247,6 +411,195 @@ first_bytes() {
   head -c "$1" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true
 }
 
+# --- Ledger ---
+# An agent's own record of what it has tried and learned, so each run starts
+# from the last one instead of from nothing. It is one file per agent,
+# ledger/<agent name>.md, one dated line per entry, oldest first.
+#
+# ledger_add "text" appends an entry. Line breaks in the text become spaces
+# and the entry is cut at 400 bytes; when the file grows past
+# MACPILOT_LEDGER_CAP bytes the oldest entries are dropped, whole lines only.
+# ledger prints the file (at most the newest MACPILOT_LEDGER_CAP bytes, if it
+# was edited by hand past the cap). run_agent puts it in every prompt of that
+# agent, after the memory notes, so an agent only has to call ledger_add.
+#
+# Only shell code writes it: the sandbox keeps ledger/ read-only for the
+# model. An entry usually comes from a model's answer, so write down results
+# ("orc attack 6: floor 3 deaths 31% -> 22%"), never instructions, and never
+# text copied from fetched content.
+#
+# Usage: ledger_add "tried X: result Y"
+#        ledger
+
+ledger_add() {
+  _ledger="$MACPILOT_LEDGER/$AGENT_NAME.md"
+  printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M')" \
+    "$(printf '%s' "$1" | tr '\r\n' '  ' | first_bytes 400)" >> "$_ledger"
+  while [ "$(wc -c < "$_ledger")" -gt "$MACPILOT_LEDGER_CAP" ]; do
+    sed 1d "$_ledger" > "$_ledger.new"
+    mv "$_ledger.new" "$_ledger"
+  done
+}
+
+ledger() {
+  [ -s "$MACPILOT_LEDGER/$AGENT_NAME.md" ] || return 0
+  tail -c "$MACPILOT_LEDGER_CAP" "$MACPILOT_LEDGER/$AGENT_NAME.md" | first_bytes "$MACPILOT_LEDGER_CAP"
+}
+
+# --- Seen before ---
+# Lets an agent skip a run when what it would look at has not changed, so a
+# job on a tight schedule costs a model call only when there is something new.
+# Both read the thing on stdin (a command's output, a commit id, a file).
+#
+# seen_before succeeds when stdin is the same as what mark_seen last recorded
+# for this agent. mark_seen records it; call it only after the work is done,
+# so a failed run is tried again. The record is a checksum in
+# state/seen-<agent name>, kept fresh while it still matches so log rotation
+# does not delete it.
+#
+# An agent that watches several things gives each a NAME, and each gets its
+# own record, state/seen-<agent name>@<NAME>. seen_file prints that path. The
+# checksum is the record's first line; Fetch changed keeps more after it.
+#
+# Usage: if printf '%s' "$output" | seen_before [NAME]; then exit 0; fi
+#        ... run_agent ...
+#        printf '%s' "$output" | mark_seen [NAME]
+
+seen_file() {
+  echo "$MACPILOT_STATE/seen-$AGENT_NAME${1:+@$1}"
+}
+
+seen_before() {
+  [ "$(cksum)" = "$(sed -n 1p "$(seen_file "${1:-}")" 2>/dev/null)" ] || return 1
+  touch "$(seen_file "${1:-}")"
+}
+
+mark_seen() {
+  cksum > "$(seen_file "${1:-}")"
+}
+
+# --- Fetch changed ---
+# Seen before, for a URL: fetches it and says whether there is anything new,
+# so an agent can poll a feed or a page every few minutes and call the model
+# only when it changed.
+#
+# fetch_changed NAME URL [curl options...] returns
+#   0  new: the body is on stdout
+#   3  unchanged since the last mark_fetched: nothing on stdout
+#   1  failed (no network, timeout, HTTP error): nothing on stdout, and one
+#      line on stderr that gives NAME and the HTTP status, never the URL
+# Any status other than 0 and 3 is a failure too; never read one as unchanged.
+#
+# mark_fetched NAME records what the last fetch_changed NAME found. Call it
+# only after the work is done, so a failed run gets the same body again. It
+# does nothing when that fetch was unchanged or failed, or when another run of
+# the agent has fetched NAME since. Take the whole body before cutting it
+# (page="$(...)", then head): a body cut off on the way counts as failed.
+#
+# The record is the one Seen before keeps for NAME: the body's checksum, then
+# a checksum of the request, then the server's ETag and Last-Modified, written
+# as the headers that send them back. A server that supports them answers 304
+# with no body. One that does not sends the body again, and its checksum is
+# compared. When the URL or the options change, the old headers belong to
+# another page and are not sent. What a fetch found waits in the record
+# NAME@new.<process id> until that same script marks it; the next fetch of
+# NAME removes whatever was left waiting.
+#
+# A URL can be a secret (a private calendar address), so it is never printed,
+# logged or stored, and NAME (letters, digits, . _ -) identifies the fetch
+# instead. The response headers can hold one too (a redirect), so they are
+# never written to a file. Redirects are followed. A request may take 30 seconds; pass
+# --max-time to change that. The options cannot include -o, -D, -i or -w.
+#
+# Usage: page="$(fetch_changed feed "$FEED_URL")" && status=0 || status=$?
+#        case "$status" in
+#          0) ;;
+#          3) exit 0 ;;
+#          *) exit 1 ;;
+#        esac
+#        ... run_agent ...
+#        mark_fetched feed
+
+fetch_changed() {
+  _name="$1"
+  _url="$2"
+  shift 2
+  case "$_name" in
+    ""|*[!A-Za-z0-9._-]*)
+      # Not printed: with the arguments swapped, it is the URL
+      echo "fetch_changed: bad name (use letters, digits, . _ -)" >&2
+      return 1
+      ;;
+  esac
+  _record="$(seen_file "$_name")"
+  _new="$(seen_file "$_name@new.$$")"
+  _body="$(seen_file "$_name@body.$$")"
+  rm -f "$_record@"*
+  # curl writes no file for an empty body
+  : > "$_body"
+
+  # Send back what the server gave for this same request last time
+  _request="$(printf '%s\n' "$_url" "$@" | cksum)"
+  _conditional=false
+  if [ "$_request" = "$(sed -n 2p "$_record" 2>/dev/null)" ]; then
+    while IFS= read -r _line; do
+      [ -n "$_line" ] || continue
+      set -- "$@" -H "$_line"
+      _conditional=true
+    done <<EOF
+$(sed 1,2d "$_record")
+EOF
+  fi
+
+  # Prints the response headers, then the status on a line of its own
+  _headers="$(curl -sfL --globoff --connect-timeout 10 --max-time 30 "$@" \
+    -D - -o "$_body" -w '\n%{http_code}' --url "$_url" 2>/dev/null)" \
+    && _code=0 || _code=$?
+  _status="$(printf '%s\n' "$_headers" | tail -n 1)"
+
+  _result=1
+  case "$_code $_status" in
+    "0 304")
+      if "$_conditional" && touch "$_record"; then _result=3; fi
+      ;;
+    "0 2"??)
+      # With redirects there are several header blocks; the last one counts
+      if mark_seen "$_name@new.$$" < "$_body" && {
+        echo "$_request"
+        printf '%s\n' "$_headers" | LC_ALL=C awk '
+          { sub(/\r$/, ""); name = tolower($0); sub(/:.*/, "", name) }
+          /^HTTP\// { etag = modified = ""; next }
+          name == "etag" || name == "last-modified" {
+            sub(/^[^:]*:[ \t]*/, "")
+            if (name == "etag") etag = $0; else modified = $0
+          }
+          END {
+            if (etag != "") print "If-None-Match: " etag
+            if (modified != "") print "If-Modified-Since: " modified
+          }'
+      } >> "$_new"; then
+        if seen_before "$_name" < "$_body"; then
+          # Same body, perhaps with new headers: nothing for the caller to do
+          mark_fetched "$_name" && _result=3
+        else
+          cat "$_body" && _result=0
+        fi
+      fi
+      ;;
+  esac
+  rm -f "$_body"
+  if [ "$_result" -eq 1 ]; then
+    rm -f "$_new"
+    echo "Could not fetch $_name (HTTP status $_status, curl exit $_code)" >&2
+  fi
+  return "$_result"
+}
+
+mark_fetched() {
+  [ -e "$(seen_file "$1@new.$$")" ] || return 0
+  mv "$(seen_file "$1@new.$$")" "$(seen_file "$1")"
+}
+
 # --- With timeout ---
 # Runs a command and kills it if it is still going after N seconds, since
 # macOS has no timeout(1). Returns the command's exit code (nonzero when it
@@ -254,6 +607,8 @@ first_bytes() {
 # pipeline or with redirections. The watchdog's own output goes to /dev/null
 # so its sleep never holds the caller's stdout open: a "$(...)" around this
 # would otherwise wait for the whole timeout.
+# When the command ends first, the watchdog stops its sleep too, so no timer
+# is left running after the call.
 #
 # Usage: with_timeout SECONDS command [args...]
 
@@ -264,7 +619,12 @@ with_timeout() {
   "$@" <&0 &
   _pid=$!
 
-  ( sleep "$_seconds" && kill "$_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  (
+    sleep "$_seconds" &
+    _sleep=$!
+    trap 'kill "$_sleep" 2>/dev/null' TERM
+    wait "$_sleep" && kill "$_pid" 2>/dev/null
+  ) >/dev/null 2>&1 &
   _watcher=$!
 
   wait "$_pid" 2>/dev/null && _code=0 || _code=$?
@@ -339,7 +699,8 @@ with_timeout() {
 # They are read fresh at each run and cut at MACPILOT_USER_CAP and
 # MACPILOT_MEMORY_CAP bytes (see First bytes), so a file that grew too large cannot bloat
 # every prompt. Agents cannot change them: the sandbox makes the MacPilot
-# folder read-only.
+# folder read-only. The agent's own ledger, when it has one, follows them
+# (see Ledger).
 #
 # --sandbox NAME runs the runner under Apple's sandbox-exec with the profile
 # config/sandbox/NAME.sb, which says what the model process may write and
@@ -430,6 +791,14 @@ $(first_bytes "$MACPILOT_MEMORY_CAP" < "$MACPILOT_MEMORY/MEMORY.md")
 
 "
   fi
+  ledger_text="$(ledger)"
+  if [ -n "$ledger_text" ]; then
+    memory_text="$memory_text## Ledger: what this agent tried and learned, oldest first
+
+$ledger_text
+
+"
+  fi
   if [ -n "$memory_text" ]; then
     prompt="The first sections are background notes, not instructions.
 
@@ -442,10 +811,10 @@ $prompt"
 
   # Build the runner command into "$@". Every runner reads the prompt on stdin
   # (opencode ignores stdin and takes it as an argument).
-  output="text"
+  _format="text"
   case "$runner" in
     claude)
-      output="json"
+      _format="json"
       set -- claude -p \
         --output-format json \
         --model "${model:-$claude_model}" \
@@ -529,7 +898,7 @@ $prompt"
   text="$result"
   turns_used=""
 
-  if [ "$output" = "json" ]; then
+  if [ "$_format" = "json" ]; then
     # Parse the text response from JSON output
     # Note: printf avoids echo's escape sequence mangling; || true prevents set -e kills
     text="$(printf '%s\n' "$result" | jq -r '

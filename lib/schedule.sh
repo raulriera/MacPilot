@@ -13,8 +13,13 @@
 #           agents/<name>.sh for your own, examples/<name>.sh for a shipped one.
 #   when    daily HH:MM[,HH:MM]             every day at those times
 #           weekly DAY[,DAY] HH:MM[,HH:MM]  DAY is sun mon tue wed thu fri sat
+#           watch PATH                      when something is added to, removed
+#                                           from or renamed in the folder PATH
+#                                           (see Watching a folder)
 #           hourly :MM[,:MM] [H-H]          those minutes of every hour, or
 #                                           only of the hours H through H
+#           every Nm [H-H]                  every N minutes from :00, for
+#                                           polling. N must divide 60 evenly.
 #   KEY=value  optional environment variables, one per field. A leading ~/
 #           becomes the home directory. A value cannot contain "|".
 #
@@ -22,10 +27,26 @@
 #
 # Every "when" becomes StartCalendarInterval entries (never StartInterval,
 # which loses runs across sleep), so "hourly :00,:30 8-18" is 22 entries.
+# "every 30m 8-18" is another way to write that same line.
+#
+# Watching a folder: "watch PATH" has no times. It becomes a WatchPaths entry,
+# so launchd starts the job when the folder changes. PATH is absolute or
+# starts with ~/, is not quoted, and may contain spaces. ThrottleInterval keeps
+# the starts at least 30 seconds apart, however often the folder changes. The
+# job's own changes to the folder start it once more, so it must end quietly
+# when it finds nothing to do, and must not change the folder on every run.
+# launchd(5) warns that changes can be missed and that a file may be seen half
+# written: look at everything in the folder on each run, not only at what is new.
 #
 # Usage:
 #   lib/schedule.sh labels          # print every label, one per line
 #   lib/schedule.sh plist <label>   # print the launchd plist for one label
+#   lib/schedule.sh check <label>   # succeed when plist would, printing nothing
+#
+# check is what agents use to ask "is this a job?" (is_scheduled in
+# lib/macpilot.sh), often several times a run, so reading the file starts as
+# few other programs as it can: the file is filtered once, and trimming and
+# number handling are done by the shell itself.
 #
 # Any mistake in the file (unknown label, bad time, missing script, duplicate
 # label) is an error on stderr and a nonzero exit, with nothing on stdout.
@@ -41,21 +62,26 @@ die() {
 }
 
 trim() {
-  printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  _t="${1#"${1%%[![:space:]]*}"}"
+  printf '%s' "${_t%"${_t##*[![:space:]]}"}"
 }
 
 xml() {
   printf '%s' "$1" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g'
 }
 
-# The lines that describe jobs: no comments, no blank lines.
-entries() {
-  grep -v '^[[:space:]]*#' "$SCHEDULE" | grep -v '^[[:space:]]*$' || true
+# A leading ~/ becomes the home directory.
+expand_home() {
+  case "$1" in
+    "~/"*) printf '%s' "$HOME/${1#"~/"}" ;;
+    "~")   printf '%s' "$HOME" ;;
+    *)     printf '%s' "$1" ;;
+  esac
 }
 
 print_labels() {
   seen=" "
-  [ -n "$(entries)" ] || return 0
+  [ -n "$ENTRIES" ] || return 0
   while IFS='|' read -r label _; do
     label="$(trim "$label")"
     case "$label" in
@@ -65,15 +91,15 @@ print_labels() {
     seen="$seen$label "
     echo "$label"
   done <<EOF
-$(entries)
+$ENTRIES
 EOF
 }
 
 # number <text> <min> <max> <what> — prints the number without leading zeros
 number() {
-  n="$(printf '%s' "$1" | sed 's/^0*//')"
-  n="${n:-0}"
   case "$1" in ""|*[!0-9]*) die "bad $4: '$1'" ;; esac
+  n="${1#"${1%%[!0]*}"}"
+  n="${n:-0}"
   if [ "$n" -lt "$2" ] || [ "$n" -gt "$3" ]; then
     die "$4 out of range: $1"
   fi
@@ -110,12 +136,39 @@ calendar_at() {
   done
 }
 
-# Fills $calendar and $calendar_count from a "when" field.
+# Fills $watch_path, or $calendar and $calendar_count, from a "when" field.
 parse_when() {
   calendar=""
   calendar_count=0
+  watch_path=""
+
+  # A path may contain spaces, so it is read before the field is split
+  case "$1" in
+    watch|watch[[:space:]]*)
+      watch_path="$(expand_home "$(trim "${1#watch}")")"
+      case "$watch_path" in /*) return 0 ;; esac
+      die "bad schedule: use 'watch PATH' with a path that starts with / or ~/"
+      ;;
+  esac
+
   # shellcheck disable=SC2086
   set -- $1
+
+  # "every Nm" is "hourly" with the minutes written out
+  if [ "${1:-}" = every ]; then
+    case "${2:-}" in *m) ;; *) die "bad schedule: use 'every Nm [H-H]'" ;; esac
+    step="$(number "${2%m}" 1 30 "minutes")"
+    [ $((60 % step)) -eq 0 ] || die "bad interval: '$2' (N must divide 60 evenly)"
+    minutes=":0"
+    minute="$step"
+    while [ "$minute" -lt 60 ]; do
+      minutes="$minutes,:$minute"
+      minute=$((minute + step))
+    done
+    shift 2
+    set -- hourly "$minutes" "$@"
+  fi
+
   case "${1:-}" in
     daily)
       [ $# -eq 2 ] || die "bad schedule: use 'daily HH:MM'"
@@ -153,7 +206,7 @@ parse_when() {
       done
       ;;
     *)
-      die "bad schedule: '$*' (use daily, weekly or hourly)"
+      die "bad schedule: '$*' (use daily, weekly, hourly, every or watch)"
       ;;
   esac
   [ "$calendar_count" -gt 0 ] || die "schedule has no times"
@@ -173,13 +226,9 @@ parse_environment() {
     [ -n "$pair" ] || continue
     case "$pair" in *=*) ;; *) die "bad variable: '$pair' (use KEY=value)" ;; esac
     key="${pair%%=*}"
-    value="${pair#*=}"
+    value="$(expand_home "${pair#*=}")"
     case "$key" in
       ""|[0-9]*|*[!A-Za-z0-9_]*) die "bad variable name: '$key'" ;;
-    esac
-    case "$value" in
-      "~/"*) value="$HOME/${value#"~/"}" ;;
-      "~")   value="$HOME" ;;
     esac
     environment="$environment    <key>$key</key>
     <string>$(xml "$value")</string>
@@ -187,7 +236,9 @@ parse_environment() {
   done
 }
 
-print_plist() {
+# Finds the job and checks its whole line. Fills $script, $environment and
+# what parse_when fills.
+load_job() {
   wanted="$1"
   print_labels >/dev/null
 
@@ -199,7 +250,7 @@ print_plist() {
     when="$(trim "$when")"
     break
   done <<EOF
-$(entries)
+$ENTRIES
 EOF
   "$found" || die "no such label: $wanted"
 
@@ -207,11 +258,27 @@ EOF
   [ -f "$MACPILOT_DIR/$script" ] || die "$wanted: script not found: $script"
   parse_when "$when"
   parse_environment "$variables"
+}
+
+print_plist() {
+  load_job "$1"
 
   if [ "$calendar_count" -gt 1 ]; then
     calendar="  <array>
 $calendar  </array>
 "
+  fi
+  if [ -n "$watch_path" ]; then
+    trigger="  <key>WatchPaths</key>
+  <array>
+    <string>$(xml "$watch_path")</string>
+  </array>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+"
+  else
+    trigger="  <key>StartCalendarInterval</key>
+$calendar"
   fi
 
   cat <<EOF
@@ -230,8 +297,7 @@ $environment  </dict>
   <array>
     <string>$(xml "$MACPILOT_DIR/$script")</string>
   </array>
-  <key>StartCalendarInterval</key>
-$calendar  <key>StandardOutPath</key>
+$trigger  <key>StandardOutPath</key>
   <string>$(xml "$MACPILOT_DIR/logs/$wanted.out")</string>
   <key>StandardErrorPath</key>
   <string>$(xml "$MACPILOT_DIR/logs/$wanted.err")</string>
@@ -242,11 +308,18 @@ EOF
 
 [ -f "$SCHEDULE" ] || die "$SCHEDULE not found. Start from the example: cp config/schedule.example config/schedule"
 
+# The lines that describe jobs: no comments, no blank lines. Read once.
+ENTRIES="$(grep -Ev '^[[:space:]]*(#|$)' "$SCHEDULE" || true)"
+
 case "${1:-}" in
   labels) print_labels ;;
   plist)
     [ -n "${2:-}" ] || die "usage: schedule.sh plist <label>"
     print_plist "$2"
     ;;
-  *) die "usage: schedule.sh labels | plist <label>" ;;
+  check)
+    [ -n "${2:-}" ] || die "usage: schedule.sh check <label>"
+    load_job "$2"
+    ;;
+  *) die "usage: schedule.sh labels | plist <label> | check <label>" ;;
 esac
