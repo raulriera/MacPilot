@@ -80,6 +80,16 @@ To pause everything without uninstalling, `touch STOP` in the MacPilot directory
 
 Each script lists its variables at the top. Its prompt is in `examples/skills/<name>/SKILL.md`.
 
+## Reacting to changes
+
+Agents can watch a feed, a web page or a repository without a server. Give the job a short interval in `config/schedule`:
+
+```
+triage-github | examples/triage-github.sh | every 10m | GITHUB_REPO=owner/repo
+```
+
+Each run looks in plain shell and calls the model only when something changed, so checking often costs no model calls. `triage-github.sh` and `checkin.sh` work this way. Your own agents can do the same for any address with `fetch_changed`, which asks the server for the page only if it is newer than the last one handled.
+
 ## Memory
 
 Two small files in `memory/` are placed at the top of every agent's prompt:

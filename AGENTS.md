@@ -54,11 +54,11 @@ An agent is a script, a skill, and a schedule line.
 
 **Skill** (`skills/<name>/SKILL.md` next to the script): the prompt, as an Agent Skills file with `name` and `description` front matter. `run_agent --skill <name>` puts its text into the prompt, followed by the run's inputs.
 
-**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` or `hourly :MM [H-H]`, or `watch PATH` to run when a folder changes. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
+**Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` `hourly :MM [H-H]` or `every Nm [H-H]`, or `watch PATH` to run when a folder changes. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
 
 ```sh
 run_agent "Issues file: $issues_file
-Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
+Report path: $report_file" \
   --skill triage-github \
   --max-turns 10 \
   --sandbox default \
@@ -75,7 +75,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `send_request LABEL` and `take_request` (see Starting another agent).
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `send_request LABEL` and `take_request` (see Starting another agent).
 
 ## Runner
 
@@ -104,6 +104,19 @@ A script may call `run_agent` more than once, with shell work in between (pass `
 ## Starting another agent
 
 `start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it. To give the job a text, file it first with `send_request LABEL` (text on stdin); the other agent takes it with `while text="$(take_request)"; do`, as `examples/ask.sh` does. A request that arrives while the job is running, or whose start was refused, waits in `requests/` for the next run, so give such an agent a schedule line as well. Treat the text as data. It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
+
+## Polling
+
+An agent reacts to the outside world by looking often, not by running a server: schedule it `every 5m`, look in shell, and call the model only when something changed. For a command's output use `seen_before` and `mark_seen`. For a URL use `fetch_changed`, which returns 0 (new, body on stdout), 3 (unchanged) or 1 (failed):
+
+```sh
+page="$(fetch_changed feed "$FEED_URL")" && status=0 || status=$?
+case "$status" in 0) ;; 3) exit 0 ;; *) exit 1 ;; esac
+run_agent "..." --skill my-feed --sandbox default
+mark_fetched feed
+```
+
+Mark only after the work is done, so a failed run is tried again. Do not `notify` at every failed poll: a Mac that is offline would use up the day's notifications (`triage-github` says it once a day). A URL can be a secret, so never print it. Do not skip a run whose output is due anyway, such as a weekly summary: `digest` and `week-ahead` always run.
 
 ## Approval queue
 
@@ -171,6 +184,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | `brief`, `checkin` | 14 |
 | `week-ahead` | 15 |
 | `start_agent` | 16 |
+| `fetch_changed`, `triage-github` | 17 |
 | `watch`, `lib/run-dropped.sh`, requests, `ask` | 18 |
 
 ## Releases

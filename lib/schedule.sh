@@ -18,6 +18,8 @@
 #                                           (see Watching a folder)
 #           hourly :MM[,:MM] [H-H]          those minutes of every hour, or
 #                                           only of the hours H through H
+#           every Nm [H-H]                  every N minutes from :00, for
+#                                           polling. N must divide 60 evenly.
 #   KEY=value  optional environment variables, one per field. A leading ~/
 #           becomes the home directory. A value cannot contain "|".
 #
@@ -25,6 +27,7 @@
 #
 # Every "when" becomes StartCalendarInterval entries (never StartInterval,
 # which loses runs across sleep), so "hourly :00,:30 8-18" is 22 entries.
+# "every 30m 8-18" is another way to write that same line.
 #
 # Watching a folder: "watch PATH" has no times. It becomes a WatchPaths entry,
 # so launchd starts the job when the folder changes. PATH is absolute or
@@ -148,6 +151,22 @@ parse_when() {
 
   # shellcheck disable=SC2086
   set -- $1
+
+  # "every Nm" is "hourly" with the minutes written out
+  if [ "${1:-}" = every ]; then
+    case "${2:-}" in *m) ;; *) die "bad schedule: use 'every Nm [H-H]'" ;; esac
+    step="$(number "${2%m}" 1 30 "minutes")"
+    [ $((60 % step)) -eq 0 ] || die "bad interval: '$2' (N must divide 60 evenly)"
+    minutes=":0"
+    minute="$step"
+    while [ "$minute" -lt 60 ]; do
+      minutes="$minutes,:$minute"
+      minute=$((minute + step))
+    done
+    shift 2
+    set -- hourly "$minutes" "$@"
+  fi
+
   case "${1:-}" in
     daily)
       [ $# -eq 2 ] || die "bad schedule: use 'daily HH:MM'"
@@ -185,7 +204,7 @@ parse_when() {
       done
       ;;
     *)
-      die "bad schedule: '$*' (use daily, weekly or hourly)"
+      die "bad schedule: '$*' (use daily, weekly, hourly, every or watch)"
       ;;
   esac
   [ "$calendar_count" -gt 0 ] || die "schedule has no times"
