@@ -55,6 +55,8 @@ You'll see a list of available agents — pick the ones you want by number, or t
 
 To remove agents, run `./uninstall.sh` — same interactive menu, same `--all` flag.
 
+To pause everything without uninstalling, `touch STOP` in the MacPilot directory; delete the file to resume.
+
 ## Notifications
 
 If `NTFY_TOPIC` is set in your `.env`, agents send push notifications via [ntfy.sh](https://ntfy.sh). Install the ntfy app on your phone or subscribe from your main machine. Failures are sent with high priority.

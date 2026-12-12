@@ -2,6 +2,8 @@ config/.env
 logs/
 reports/
 tmp/
+state/
+STOP
 .DS_Store
 *.profraw
 .worktrees/

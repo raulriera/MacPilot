@@ -113,12 +113,12 @@ The `.env` file provides defaults. Variables already set in the environment (via
 - **Load .env** — sources `config/.env` to inject API keys and defaults (skips vars already set, expands `~` to `$HOME`)
 - **Set up PATH** — prepends `~/.local/bin`, Homebrew and Xcode tool directories so launchd jobs find everything, including the runner
 - **Agent name** — uses `MACPILOT_AGENT_NAME` if set, otherwise derives from script filename
-- **Clear nesting vars** — unsets `CLAUDECODE` / `CLAUDE_CODE_ENTRYPOINT` so agents can be tested from within Claude Code
+- **Kill switch** — exits before doing anything if a `STOP` file exists in the MacPilot directory (see Safety)
 - **Sync repo** — `sync_repo` fetches origin, checks out the default branch, and pulls with `--ff-only`. Fails if the working tree is dirty. Project-scoped agents call this after `cd "$PROJECT_DIR"` to stay up to date with the remote.
 - **Call the runner** — builds the command from `MACPILOT_RUNNER` (see Runner), pipes the prompt to it on stdin, with sensible defaults and a timeout
 - **Parse output** — the runner's stdout is the result; the `claude` runner's JSON goes through `jq` to extract the text response
 - **Log** — appends timestamped results to the agent's log file
-- **Notify** — sends push notification via ntfy.sh (if `NTFY_TOPIC` is set) and attempts osascript locally
+- **Notify** — sends push notification via ntfy.sh (if `NTFY_TOPIC` is set) and attempts osascript locally, up to a daily cap (see Safety)
 
 Agents source this library and call `run_agent "prompt"` with optional flag overrides. One function, one line.
 
@@ -133,6 +133,7 @@ The model CLI is a variable, so no vendor is required. Set these in `config/.env
 | `MACPILOT_RUNNER` | `claude` | `claude`, `acpx`, `opencode`, or any command line that reads a prompt on stdin and prints the answer (e.g. `ollama run llama3`) |
 | `MACPILOT_AGENT` | `claude` | The agent `acpx` drives (`codex`, `opencode`, `goose`, `gemini`, ...). acpx only |
 | `MACPILOT_MODEL` | runner's default | Model id in the runner's own format. Overrides an agent's `--model` |
+| `MACPILOT_RUNNER_ENV` | empty | Names of environment variables the runner may see, space-separated (see Safety) |
 
 ```sh
 MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./agents/digest.sh
@@ -141,6 +142,15 @@ MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./agents/digest.
 `run_agent` flags reach each runner as far as it supports them: `claude` gets all of them; `acpx` gets the model, `--max-turns` and `--allowed-tools` (which it forwards only to adapters that support them); `opencode` gets the model; any other command gets only the prompt. `--timeout` always applies, because the shell enforces it. `acpx` runs with `--approve-all` and `opencode` with `--auto`, since nobody can answer a permission prompt, so on those runners a tool allowlist is not a boundary. Until model runs are sandboxed, use them only for agents like `digest`, where the model needs no tools, secrets or network.
 
 An agent that should work with every runner asks the model for text only and does the fetching and file writing in shell, as `agents/digest.sh` does.
+
+### Safety
+
+Four controls live in `lib/macpilot.sh` and apply to every agent and every runner:
+
+- **`STOP` file** — `touch STOP` in the MacPilot directory and every agent exits (code 0, one log line) before it loads secrets, fetches data or calls a model. Remove the file to resume.
+- **Clean runner environment** — the runner starts under `env -i` with only `HOME`, `PATH`, `USER`, `TMPDIR` and `LANG`. Variables from `config/.env` and the plist stay with the agent's shell code and never reach the model process. If the runner itself needs one (e.g. an auth token for unattended use), name it: `MACPILOT_RUNNER_ENV="CLAUDE_CODE_OAUTH_TOKEN"`. Never name a secret the model has no use for; fetch with it in shell and hand the model the resulting file.
+- **Quiet result** — when a result is empty or starts with `MACPILOT_OK`, `run_agent` logs it and sends no notification.
+- **Daily ping cap** — `notify` sends at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents, failures included. The next one is replaced by a single "cap reached" notice and the rest are only written to the agent's log. Counts live in `state/pings-<date>`.
 
 ### Claude CLI flags
 
@@ -206,6 +216,8 @@ MacPilot/
     .env.example       # Template for secrets and project paths
     goals.md           # User-directed improvement goals for the meta-agent
   tmp/                 # Temporary data files (cleaned up after each run)
+  state/               # Counters the library keeps between runs (daily ping counts)
+  STOP                 # Kill switch: while this file exists, no agent runs
   logs/                # Execution logs (one .log and .err per agent)
   reports/             # Agent output (triage reports, fix plans, etc.)
   test.sh              # Test suite — run before pushing (./test.sh)
@@ -254,7 +266,7 @@ Run `./test.sh` before every push. When adding or modifying agents, library code
 
 - **New agent** — add an env var guard test (section 7) that verifies it exits nonzero without its required env vars
 - **New plist** — automatically covered by syntax/placeholder checks (sections 2 and 5)
-- **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, etc.)
+- **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, section 9 for the runner environment, quiet results, the ping cap and `STOP`, etc.)
 - **Changes to `install.sh` / `uninstall.sh`** — update selection or substitution tests as needed (sections 3-5)
 
 ## Adding a New Agent
@@ -281,6 +293,7 @@ Prefer making environment variables optional with sensible defaults over requiri
 ## Writing Prompts
 
 - **Be explicit about steps** — numbered steps with exact commands work better than vague instructions
+- **Say when to stay quiet** — for agents that check on something, add "If nothing needs my attention, answer with MACPILOT_OK and nothing else." so an uneventful run sends no notification
 - **End with a stop instruction** — "After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work." prevents Claude from burning extra turns
 - **Keep `--max-turns` tight** — 10 is a good default; raise only if the task genuinely needs more steps
 - **Pipe verbose output through `tail`** — e.g. `xcodebuild ... 2>&1 | tail -50` to avoid flooding Claude's context
@@ -301,17 +314,19 @@ launchd jobs inherit a minimal PATH. `lib/macpilot.sh` prepends `/opt/homebrew/b
 
 ### Running agents from within Claude Code
 
-`lib/macpilot.sh` unsets `CLAUDECODE` and `CLAUDE_CODE_ENTRYPOINT` before invoking the Claude CLI, preventing "cannot be launched inside another session" errors. This makes local testing straightforward.
+The runner starts with a clean environment (see Safety), so Claude Code's own session variables never reach it and agents can be run from inside a Claude Code session without "cannot be launched inside another session" errors.
 
 ## Log Rotation
 
-`lib/rotate-logs.sh` deletes files in `logs/` and `reports/` older than 30 days (configurable via `MACPILOT_LOG_RETENTION_DAYS` or a command-line argument). A weekly plist (`com.macpilot.rotate-logs.plist`) runs it every Sunday at 3 AM.
+`lib/rotate-logs.sh` deletes files in `logs/`, `reports/` and `state/` older than 30 days (configurable via `MACPILOT_LOG_RETENTION_DAYS` or a command-line argument). A weekly plist (`com.macpilot.rotate-logs.plist`) runs it every Sunday at 3 AM.
 
 Manual run: `lib/rotate-logs.sh [days]`
 
 ## Security
 
 - **No secrets or paths in scripts** — everything goes through `config/.env` (gitignored, `chmod 600`) or plist `EnvironmentVariables`
+- **No secrets in the model process** — the runner gets a clean environment; only variables named in `MACPILOT_RUNNER_ENV` pass through
+- **Kill switch** — a `STOP` file halts every agent
 - **No network exposure** — no servers, no ports, no listeners
 - **The runner handles auth** — no model tokens stored by MacPilot
 - **`--timeout` on every invocation** — the shell kills hanging processes on any runner (default 5 minutes)

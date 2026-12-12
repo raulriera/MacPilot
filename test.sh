@@ -388,6 +388,75 @@ assert_eq "custom runner: prompt on stdin" "the prompt" "$(tail -1 "$rt/out/stdi
 assert_fail "missing runner fails" run_probe MACPILOT_RUNNER=no-such-runner
 
 # ============================================================
+# 9. Safety: clean runner environment, quiet result, ping cap, STOP
+# ============================================================
+echo "--- Safety ---"
+
+# Reuses the fake runners from section 8, plus fakes that record what the
+# runner can see and what notify sends.
+cat > "$rt/bin/envrunner" <<FAKE
+#!/bin/sh
+cat > /dev/null
+env > "$rt/out/env"
+echo "answer"
+FAKE
+cat > "$rt/bin/quietrunner" <<'FAKE'
+#!/bin/sh
+cat > /dev/null
+echo "MACPILOT_OK nothing new"
+FAKE
+cat > "$rt/bin/curl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$rt/out/curl"
+FAKE
+cat > "$rt/bin/osascript" <<'FAKE'
+#!/bin/sh
+exit 0
+FAKE
+chmod +x "$rt/bin/envrunner" "$rt/bin/quietrunner" "$rt/bin/curl" "$rt/bin/osascript"
+
+# Like run_probe, but with notifications on and sent to the fake curl
+run_notifying() {
+  env -i HOME="$rt/home" NTFY_TOPIC=topic \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/agents/probe.sh" >/dev/null 2>&1
+}
+curl_calls() { grep -c "" "$rt/out/curl" 2>/dev/null || true; }
+
+# Secrets in the agent's environment do not reach the runner
+run_probe MACPILOT_RUNNER=envrunner BUGSNAG_API_KEY=secret RUNNER_TOKEN=tok >/dev/null
+assert_eq "runner env: secret not inherited" "0" "$(grep -c '^BUGSNAG_API_KEY=' "$rt/out/env")"
+assert_eq "runner env: HOME passed" "HOME=$rt/home" "$(grep '^HOME=' "$rt/out/env")"
+assert_eq "runner env: PATH passed" "1" "$(grep -c '^PATH=' "$rt/out/env")"
+run_probe MACPILOT_RUNNER=envrunner BUGSNAG_API_KEY=secret RUNNER_TOKEN=tok \
+  MACPILOT_RUNNER_ENV="RUNNER_TOKEN NOT_SET bad-name" >/dev/null
+assert_eq "runner env: named variable passed" "RUNNER_TOKEN=tok" "$(grep '^RUNNER_TOKEN=' "$rt/out/env")"
+assert_eq "runner env: secret still not inherited" "0" "$(grep -c '^BUGSNAG_API_KEY=' "$rt/out/env")"
+
+# A normal result notifies; a MACPILOT_OK result does not
+rm -rf "$rt/state" "$rt/out/curl"
+run_notifying MACPILOT_RUNNER=myrunner
+assert_eq "notify: normal result sends one notification" "1" "$(curl_calls)"
+run_notifying MACPILOT_RUNNER=quietrunner
+assert_eq "notify: MACPILOT_OK result sends none" "1" "$(curl_calls)"
+
+# Daily cap: 2 notifications, then one cap notice, then silence
+rm -rf "$rt/state" "$rt/out/curl" "$rt/logs"
+for i in 1 2 3 4 5; do run_notifying MACPILOT_RUNNER=myrunner MACPILOT_PING_CAP=2; done
+assert_eq "ping cap: cap + one notice sent" "3" "$(curl_calls)"
+assert_eq "ping cap: the third is the cap notice" "1" "$(sed -n 3p "$rt/out/curl" | grep -c 'cap (2) reached')"
+assert_eq "ping cap: suppressed notifications are logged" "3" "$(grep -c 'Notification suppressed' "$rt/logs/probe.log")"
+
+# STOP file: nothing runs, exit 0, logged
+rm -rf "$rt/out/argv" "$rt/logs"
+touch "$rt/STOP"
+assert_ok "STOP: agent exits 0" run_probe MACPILOT_RUNNER=myrunner
+assert_eq "STOP: runner not called" "no" "$([ -e "$rt/out/argv" ] && echo yes || echo no)"
+assert_eq "STOP: skipped run is logged" "1" "$(grep -c 'STOP file present' "$rt/logs/probe.log")"
+rm -f "$rt/STOP"
+assert_eq "STOP: removed, agent runs again" "answer from myrunner" "$(run_probe MACPILOT_RUNNER=myrunner)"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""

@@ -1,5 +1,5 @@
 #!/bin/sh
-# rotate-logs.sh — delete logs and reports older than N days.
+# rotate-logs.sh — delete logs, reports and state counters older than N days.
 #
 # Usage:
 #   lib/rotate-logs.sh [days]
@@ -13,7 +13,7 @@ RETENTION_DAYS="${1:-${MACPILOT_LOG_RETENTION_DAYS:-30}}"
 
 deleted=0
 
-for dir in "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports"; do
+for dir in "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/state"; do
   [ -d "$dir" ] || continue
   # Find and delete files older than retention period
   while IFS= read -r file; do
