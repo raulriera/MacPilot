@@ -4,7 +4,7 @@ Scheduled autonomous Claude agents for macOS, powered by launchd and shell scrip
 
 ## What This Is
 
-A collection of shell scripts that run a model CLI (Claude Code by default, see Runner) on a schedule via launchd. No app, no framework, no compilation. Each agent is a `.sh` file paired with one or more `.plist` files that tell macOS when to run it.
+A collection of shell scripts that run a model CLI (Claude Code by default, see Runner) on a schedule via launchd. No app, no framework, no compilation. Each agent is a `.sh` file plus one or more lines in `config/schedule` that say when to run it.
 
 ## Project Goals
 
@@ -32,7 +32,7 @@ If you need to guide an agent mid-task or have a conversation, use `claude` inte
 
 ## How It Works
 
-### An agent is two files
+### An agent is a script and a schedule line
 
 **1. A shell script** (`agents/test-xcode-project.sh`):
 
@@ -42,7 +42,7 @@ If you need to guide an agent mid-task or have a conversation, use `claude` inte
 
 if [ -z "$PROJECT_DIR" ]; then
   echo "PROJECT_DIR not set" >&2
-  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or plist."
+  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or config/schedule."
   exit 1
 fi
 
@@ -53,50 +53,28 @@ run_agent "Run the $TEST_PLAN test plan and propose fixes for any failures. ..."
   --allowedTools "Read Bash Write Glob Grep"
 ```
 
-**2. A launchd plist** (`plists/com.macpilot.test-xcode-project.plist`):
+**2. A line in `config/schedule`:**
 
-```xml
-<plist version="1.0">
-<dict>
-  <key>Label</key>
-  <string>com.macpilot.test-xcode-project</string>
-  <key>EnvironmentVariables</key>
-  <dict>
-    <key>MACPILOT_AGENT_NAME</key>
-    <string>test-xcode-project</string>
-    <key>PROJECT_DIR</key>
-    <string>__HOME__/Developer/MyApp</string>
-    <key>TEST_PLAN</key>
-    <string>AllTargets</string>
-  </dict>
-  <key>ProgramArguments</key>
-  <array>
-    <string>__MACPILOT_DIR__/agents/test-xcode-project.sh</string>
-  </array>
-  <key>StartCalendarInterval</key>
-  <dict>
-    <key>Hour</key><integer>2</integer>
-    <key>Minute</key><integer>0</integer>
-  </dict>
-  <key>StandardOutPath</key>
-  <string>__MACPILOT_DIR__/logs/test-xcode-project.out</string>
-  <key>StandardErrorPath</key>
-  <string>__MACPILOT_DIR__/logs/test-xcode-project.err</string>
-</dict>
-</plist>
+```
+# label            | script                       | when        | variables, one per field
+test-xcode-project | agents/test-xcode-project.sh | daily 02:00 | PROJECT_DIR=~/Developer/MyApp | TEST_PLAN=AllTargets
 ```
 
-`install.sh` substitutes `__MACPILOT_DIR__` and `__HOME__` with real paths when installing.
+- **label** — names the job: the launchd label is `com.macpilot.<label>`, logs are `logs/<label>.*`, and the script sees `MACPILOT_AGENT_NAME=<label>`
+- **when** — `daily HH:MM`, `weekly DAY HH:MM` (`sun` to `sat`) or `hourly :MM [H-H]`; comma lists work (`weekly mon,thu 08:00`, `hourly :00,:30 8-18`)
+- **variables** — `KEY=value`, one per `|` field; a leading `~/` becomes the home directory
+
+`install.sh` asks `lib/schedule.sh` for a launchd plist per line and loads it. Plists are never written by hand or kept in the repo. Every schedule becomes `StartCalendarInterval` entries, which launchd catches up on after sleep.
 
 ### Reusing scripts across projects
 
-A single agent script can serve multiple projects. Each plist sets its own environment variables:
+A single agent script can serve multiple projects. Each schedule line sets its own label and variables:
 
 - `PROJECT_DIR` — the project to operate on
-- `MACPILOT_AGENT_NAME` — overrides the default name (derived from script filename) so logs, reports, and notifications are distinct
+- the label — becomes `MACPILOT_AGENT_NAME`, so logs, reports, and notifications are distinct
 - Any agent-specific config (e.g. `TEST_PLAN`, `SIMULATOR_DESTINATION`)
 
-For example, `test-xcode-project.sh` can test any Xcode project. Create one plist per project with different env vars — same script, separate logs and reports.
+For example, `test-xcode-project.sh` can test any Xcode project. Add one line per project with a different label and variables — same script, separate logs and reports.
 
 You can also override env vars inline when running manually:
 
@@ -104,7 +82,7 @@ You can also override env vars inline when running manually:
 PROJECT_DIR=~/Developer/OtherApp TEST_PLAN=UnitTests ./agents/test-xcode-project.sh
 ```
 
-The `.env` file provides defaults. Variables already set in the environment (via inline override or plist `EnvironmentVariables`) are not overwritten by `.env`.
+The `.env` file provides defaults. Variables already set in the environment (via inline override or a schedule line) are not overwritten by `.env`.
 
 ### Shared library
 
@@ -126,7 +104,7 @@ Every section in `lib/macpilot.sh` has a doc comment block (between the `# --- S
 
 ### Runner
 
-The model CLI is a variable, so no vendor is required. Set these in `config/.env`, a plist, or inline:
+The model CLI is a variable, so no vendor is required. Set these in `config/.env`, a schedule line, or inline:
 
 | Variable | Default | Purpose |
 |---|---|---|
@@ -148,7 +126,7 @@ An agent that should work with every runner asks the model for text only and doe
 Four controls live in `lib/macpilot.sh` and apply to every agent and every runner:
 
 - **`STOP` file** — `touch STOP` in the MacPilot directory and every agent exits (code 0, one log line) before it loads secrets, fetches data or calls a model. Remove the file to resume.
-- **Clean runner environment** — the runner starts under `env -i` with only `HOME`, `PATH`, `USER`, `TMPDIR` and `LANG`. Variables from `config/.env` and the plist stay with the agent's shell code and never reach the model process. If the runner itself needs one (e.g. an auth token for unattended use), name it: `MACPILOT_RUNNER_ENV="CLAUDE_CODE_OAUTH_TOKEN"`. Never name a secret the model has no use for; fetch with it in shell and hand the model the resulting file.
+- **Clean runner environment** — the runner starts under `env -i` with only `HOME`, `PATH`, `USER`, `TMPDIR` and `LANG`. Variables from `config/.env` and the schedule stay with the agent's shell code and never reach the model process. If the runner itself needs one (e.g. an auth token for unattended use), name it: `MACPILOT_RUNNER_ENV="CLAUDE_CODE_OAUTH_TOKEN"`. Never name a secret the model has no use for; fetch with it in shell and hand the model the resulting file.
 - **Quiet result** — when a result is empty or starts with `MACPILOT_OK`, `run_agent` logs it and sends no notification.
 - **Daily ping cap** — `notify` sends at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents, failures included. The next one is replaced by a single "cap reached" notice and the rest are only written to the agent's log. Counts live in `state/pings-<date>`.
 
@@ -177,7 +155,7 @@ Agents that work inside a project directory read `PROJECT_DIR` from the environm
 
 if [ -z "$PROJECT_DIR" ]; then
   echo "PROJECT_DIR not set" >&2
-  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or plist."
+  notify "MacPilot: $AGENT_NAME" "PROJECT_DIR not set. Check .env or config/schedule."
   exit 1
 fi
 
@@ -189,7 +167,7 @@ run_agent "Find all TODO comments, fix them, and summarize what you did." \
   --allowedTools "Read Edit Write Bash"
 ```
 
-Set `PROJECT_DIR` in `config/.env` for a default, or override per-plist or inline.
+Set `PROJECT_DIR` in `config/.env` for a default, or override per schedule line or inline.
 
 ## Project Structure
 
@@ -202,17 +180,12 @@ MacPilot/
     test-xcode-project.sh  # Run Xcode test plans
     improve.sh         # Self-improving meta-agent (proposes changes on a branch)
     digest.sh          # Weekly Reddit + HN digest per topic
-  plists/              # One .plist per project/schedule
-    com.macpilot.triage-bugs.plist
-    com.macpilot.triage-github.plist
-    com.macpilot.test-xcode-project.plist
-    com.macpilot.rotate-logs.plist
-    com.macpilot.improve.plist
-    com.macpilot.digest.plist
   lib/
-    macpilot.sh        # Shared library (find claude, load env, run, parse, log, notify)
-    rotate-logs.sh     # Deletes logs/reports older than 30 days
+    macpilot.sh        # Shared library (load env, pick runner, run, parse, log, notify)
+    schedule.sh        # Turns config/schedule into launchd plists
+    rotate-logs.sh     # Deletes logs, reports and state older than 30 days
   config/
+    schedule           # Every scheduled job, one line each
     .env.example       # Template for secrets and project paths
     goals.md           # User-directed improvement goals for the meta-agent
   tmp/                 # Temporary data files (cleaned up after each run)
@@ -221,8 +194,8 @@ MacPilot/
   logs/                # Execution logs (one .log and .err per agent)
   reports/             # Agent output (triage reports, fix plans, etc.)
   test.sh              # Test suite — run before pushing (./test.sh)
-  install.sh           # Substitutes paths, copies plists to ~/Library/LaunchAgents/, loads them
-  uninstall.sh         # Unloads and removes plists
+  install.sh           # Generates plists from config/schedule into ~/Library/LaunchAgents/, loads them
+  uninstall.sh         # Unloads and removes installed plists
   CLAUDE.md
 ```
 
@@ -241,13 +214,13 @@ chmod 600 config/.env
 ./install.sh
 ```
 
-`install.sh` copies every plist in `plists/` to `~/Library/LaunchAgents/`, substituting `__MACPILOT_DIR__` and `__HOME__` with real paths, then loads them with `launchctl bootstrap`.
+`install.sh` generates a plist for each line of `config/schedule`, writes it to `~/Library/LaunchAgents/` and loads it with `launchctl bootstrap`. It also unloads and removes installed `com.macpilot.*` jobs that are no longer in the file, so re-run it after every edit. A mistake in the file stops the install before anything changes.
 
 `uninstall.sh` reverses this — unloads and removes the plists.
 
 ## Off-Limits Files
 
-These files exist as templates and references. Agents (including the improve agent) must never modify, schedule, or create plists for them:
+These files exist as templates and references. Agents (including the improve agent) must never modify them or add schedule lines for them:
 
 - `agents/example.sh` — ships as a starter template for new users
 - `config/.env` — contains secrets and user-specific paths
@@ -256,27 +229,27 @@ These files exist as templates and references. Agents (including the improve age
 
 ## Testing
 
-`test.sh` is a lightweight test suite that validates syntax, plist structure, selection logic, .env parsing, and agent env var guards. It runs in ~1 second with no external dependencies (no claude, no launchctl, no network).
+`test.sh` is a lightweight test suite that validates syntax, the schedule file and the plists generated from it, selection logic, .env parsing, agent env var guards, runner commands and the safety controls. It runs in a few seconds with no external dependencies (no claude, no launchctl, no network).
 
 ```sh
 ./test.sh
 ```
 
-Run `./test.sh` before every push. When adding or modifying agents, library code, or plists, update `test.sh` to cover the new behavior. Specifically:
+Run `./test.sh` before every push. When adding or modifying agents, library code, or the schedule, update `test.sh` to cover the new behavior. Specifically:
 
 - **New agent** — add an env var guard test (section 7) that verifies it exits nonzero without its required env vars
-- **New plist** — automatically covered by syntax/placeholder checks (sections 2 and 5)
+- **New schedule line** — automatically covered: section 2 generates and lints a plist for every line of `config/schedule`
 - **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, section 9 for the runner environment, quiet results, the ping cap and `STOP`, etc.)
-- **Changes to `install.sh` / `uninstall.sh`** — update selection or substitution tests as needed (sections 3-5)
+- **Changes to `lib/schedule.sh`, `install.sh` or `uninstall.sh`** — update the selection tests (sections 3-4) or the schedule parsing and install tests (section 5)
 
 ## Adding a New Agent
 
 1. Create `agents/my-task.sh` — source the lib, guard on required env vars, call `run_agent` with your prompt
-2. Create `plists/com.macpilot.my-task.plist` — set the schedule and any `EnvironmentVariables`
+2. Add a line to `config/schedule` — label, script, when, and any variables
 3. Add env var guard tests to `test.sh` and verify they pass (`./test.sh`)
 4. Run `./install.sh` to activate it
 
-To reuse an existing script for a different project, just create another plist with different `EnvironmentVariables` pointing to the same script.
+To reuse an existing script for a different project, just add another schedule line with a different label and variables pointing to the same script.
 
 Every agent script must document its environment variables in comments at the top of the file, between the shebang and the library source line. Mark each variable as `Required` or `Optional` with a short description. Optional variables with defaults should note the default value.
 
@@ -318,13 +291,13 @@ The runner starts with a clean environment (see Safety), so Claude Code's own se
 
 ## Log Rotation
 
-`lib/rotate-logs.sh` deletes files in `logs/`, `reports/` and `state/` older than 30 days (configurable via `MACPILOT_LOG_RETENTION_DAYS` or a command-line argument). A weekly plist (`com.macpilot.rotate-logs.plist`) runs it every Sunday at 3 AM.
+`lib/rotate-logs.sh` deletes files in `logs/`, `reports/` and `state/` older than 30 days (configurable via `MACPILOT_LOG_RETENTION_DAYS` or a command-line argument). The `rotate-logs` line in `config/schedule` runs it every Sunday at 3 AM.
 
 Manual run: `lib/rotate-logs.sh [days]`
 
 ## Security
 
-- **No secrets or paths in scripts** — everything goes through `config/.env` (gitignored, `chmod 600`) or plist `EnvironmentVariables`
+- **No secrets or paths in scripts** — everything goes through `config/.env` (gitignored, `chmod 600`) or `config/schedule`
 - **No secrets in the model process** — the runner gets a clean environment; only variables named in `MACPILOT_RUNNER_ENV` pass through
 - **Kill switch** — a `STOP` file halts every agent
 - **No network exposure** — no servers, no ports, no listeners

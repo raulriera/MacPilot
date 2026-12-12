@@ -63,14 +63,15 @@ for f in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/lib/*.sh \
 done
 
 # ============================================================
-# 2. Plist validation
+# 2. Schedule validation
 # ============================================================
-echo "--- Plist validation ---"
+echo "--- Schedule validation ---"
 
-for f in "$MACPILOT_DIR"/plists/*.plist; do
-  [ -f "$f" ] || continue
-  name="$(basename "$f")"
-  assert_ok "plutil -lint $name" plutil -lint "$f"
+# Every line of the real config/schedule must produce a valid plist
+assert_ok "config/schedule parses" "$MACPILOT_DIR/lib/schedule.sh" labels
+for label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>/dev/null); do
+  "$MACPILOT_DIR/lib/schedule.sh" plist "$label" > "$test_tmp/$label.plist" 2>/dev/null || true
+  assert_ok "plutil -lint generated $label" plutil -lint "$test_tmp/$label.plist"
 done
 
 # ============================================================
@@ -137,41 +138,104 @@ assert_ok "un-normalized matches literal '1,2,3' at 1,2,3" is_selected "1,2,3"
 assert_fail "un-normalized rejects 2" is_selected 2
 
 # ============================================================
-# 5. Placeholder substitution
+# 5. Schedule file to plists
 # ============================================================
-echo "--- Placeholder substitution ---"
+echo "--- Schedule to plists ---"
 
-# Create a temp file with placeholders
-cat > "$test_tmp/test.plist" <<'EOF'
-<string>__MACPILOT_DIR__/agents/example.sh</string>
-<string>__HOME__/Library/LaunchAgents</string>
-EOF
+# A private MacPilot directory with its own config/schedule
+sd="$test_tmp/sched"
+mkdir -p "$sd/lib" "$sd/config" "$sd/agents" "$sd/home/Library/LaunchAgents" "$sd/bin"
+cp "$MACPILOT_DIR/lib/schedule.sh" "$MACPILOT_DIR/lib/rotate-logs.sh" "$sd/lib/"
+cp "$MACPILOT_DIR/install.sh" "$sd/install.sh"
+printf '#!/bin/sh\n' > "$sd/agents/a.sh"
 
-# Run the same sed from install.sh
-fake_macpilot="/opt/macpilot"
-fake_home="/Users/testuser"
-result="$(sed -e "s|__MACPILOT_DIR__|$fake_macpilot|g" -e "s|__HOME__|$fake_home|g" "$test_tmp/test.plist")"
+write_schedule() { printf '%s\n' "$@" > "$sd/config/schedule"; }
+sched() { env -i HOME="$sd/home" PATH="/usr/bin:/bin" sh "$sd/lib/schedule.sh" "$@" 2>/dev/null; }
+# plist_value <label> <key> — one value of the generated plist, as compact JSON
+plist_value() {
+  sched plist "$1" > "$sd/out.plist"
+  plutil -extract "$2" json -o - "$sd/out.plist" | jq -cS .
+}
+# plist_text <label> <key> — a string value as plain text
+plist_text() {
+  sched plist "$1" > "$sd/out.plist"
+  plutil -extract "$2" raw -o - "$sd/out.plist"
+}
 
-assert_eq "MACPILOT_DIR substituted" \
-  "<string>/opt/macpilot/agents/example.sh</string>" \
-  "$(echo "$result" | head -1)"
+write_schedule \
+  "# a comment" \
+  "" \
+  "nightly | agents/a.sh | daily 02:05 | PROJECT_DIR=~/Developer/MyApp | TOPICS=AI LLM,Swift & <iOS>" \
+  "weekly  | agents/a.sh | weekly mon,thu 08:00" \
+  "checkin | agents/a.sh | hourly :00,:30 8-9" \
+  "pulse   | agents/a.sh | hourly :15" \
+  "twice   | agents/a.sh | daily 08:00,20:30"
 
-assert_eq "HOME substituted" \
-  "<string>/Users/testuser/Library/LaunchAgents</string>" \
-  "$(echo "$result" | tail -1)"
-
-# Verify each real plist contains __MACPILOT_DIR__ (would be broken if missing)
-for f in "$MACPILOT_DIR"/plists/*.plist; do
-  [ -f "$f" ] || continue
-  name="$(basename "$f")"
-  total=$((total + 1))
-  if grep -q "__MACPILOT_DIR__" "$f"; then
-    passed=$((passed + 1))
-  else
-    failed=$((failed + 1))
-    printf "  FAIL: %s missing __MACPILOT_DIR__ placeholder\n" "$name"
-  fi
+assert_eq "labels listed in order, comments skipped" "nightly weekly checkin pulse twice" "$(sched labels | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "label becomes the launchd label" "com.macpilot.nightly" "$(plist_text nightly Label)"
+assert_eq "script path is absolute" "[\"$sd/agents/a.sh\"]" "$(plist_value nightly ProgramArguments)"
+assert_eq "log path uses the label" "$sd/logs/nightly.out" "$(plist_text nightly StandardOutPath)"
+assert_eq "variables: agent name, ~ expanded, spaces and XML characters kept" \
+  "{\"MACPILOT_AGENT_NAME\":\"nightly\",\"PROJECT_DIR\":\"$sd/home/Developer/MyApp\",\"TOPICS\":\"AI LLM,Swift & <iOS>\"}" \
+  "$(plist_value nightly EnvironmentVariables)"
+assert_eq "daily" '{"Hour":2,"Minute":5}' "$(plist_value nightly StartCalendarInterval)"
+assert_eq "daily, two times" '[{"Hour":8,"Minute":0},{"Hour":20,"Minute":30}]' "$(plist_value twice StartCalendarInterval)"
+assert_eq "weekly, two days" '[{"Hour":8,"Minute":0,"Weekday":1},{"Hour":8,"Minute":0,"Weekday":4}]' "$(plist_value weekly StartCalendarInterval)"
+assert_eq "hourly within hours" \
+  '[{"Hour":8,"Minute":0},{"Hour":9,"Minute":0},{"Hour":8,"Minute":30},{"Hour":9,"Minute":30}]' \
+  "$(plist_value checkin StartCalendarInterval)"
+assert_eq "hourly, every hour" '{"Minute":15}' "$(plist_value pulse StartCalendarInterval)"
+for label in nightly weekly checkin pulse twice; do
+  sched plist "$label" > "$sd/out.plist"
+  assert_ok "plutil -lint $label" plutil -lint "$sd/out.plist"
 done
+assert_fail "unknown label fails" sched plist nope
+
+# Mistakes in the file are errors, not silently skipped jobs
+for bad in \
+  "x | agents/a.sh | daily 25:00" \
+  "x | agents/a.sh | daily 0800" \
+  "x | agents/a.sh | weekly funday 08:00" \
+  "x | agents/a.sh | hourly 30" \
+  "x | agents/a.sh | hourly :30 18-8" \
+  "x | agents/a.sh | every 5 minutes" \
+  "x | agents/a.sh" \
+  "x | agents/missing.sh | daily 08:00" \
+  "x | agents/a.sh | daily 08:00 | NOT A PAIR" \
+  "x | agents/a.sh | daily 08:00 | 9BAD=1"; do
+  write_schedule "$bad"
+  assert_fail "rejected: $bad" sched plist x
+done
+write_schedule "bad label | agents/a.sh | daily 08:00"
+assert_fail "rejected: label with a space" sched labels
+write_schedule "x | agents/a.sh | daily 08:00" "x | agents/a.sh | daily 09:00"
+assert_fail "rejected: duplicate label" sched labels
+
+# install.sh --all with a fake launchctl: writes one plist per line and
+# removes installed MacPilot jobs that are no longer listed
+cat > "$sd/bin/launchctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$sd/launchctl.log"
+FAKE
+chmod +x "$sd/bin/launchctl"
+run_install() { env -i HOME="$sd/home" PATH="$sd/bin:/usr/bin:/bin" sh "$sd/install.sh" --all; }
+la="$sd/home/Library/LaunchAgents"
+
+write_schedule "one | agents/a.sh | daily 08:00" "two | agents/a.sh | weekly fri 18:00"
+touch "$la/com.macpilot.stale.plist" "$la/com.other.app.plist"
+assert_ok "install --all succeeds" run_install
+assert_eq "install writes one plist per line" "com.macpilot.one.plist com.macpilot.two.plist com.other.app.plist" "$(ls "$la" | tr '\n' ' ' | sed 's/ $//')"
+assert_ok "installed plist is valid" plutil -lint "$la/com.macpilot.one.plist"
+assert_eq "install loads each job" "2" "$(grep -c '^bootstrap ' "$sd/launchctl.log")"
+assert_eq "install unloads the stale job" "1" "$(grep -c '^bootout .*/com.macpilot.stale$' "$sd/launchctl.log")"
+
+# A broken schedule changes nothing
+write_schedule "one | agents/a.sh | daily 08:00" "two | agents/a.sh | daily 99:00"
+before="$(cat "$la/com.macpilot.two.plist")"
+: > "$sd/launchctl.log"
+assert_fail "install fails on a bad line" run_install
+assert_eq "bad line: no launchctl calls" "0" "$(grep -c '' "$sd/launchctl.log")"
+assert_eq "bad line: installed plist untouched" "$before" "$(cat "$la/com.macpilot.two.plist")"
 
 # ============================================================
 # 6. .env parsing

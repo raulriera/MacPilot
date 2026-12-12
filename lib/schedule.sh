@@ -1,0 +1,248 @@
+#!/bin/sh
+# schedule.sh — turns config/schedule into launchd plists.
+#
+# config/schedule is the one place schedules are written. Each line is:
+#
+#   label | script | when | KEY=value | KEY=value ...
+#
+#   label   names the job: the plist is com.macpilot.<label>, the logs are
+#           logs/<label>.*, and the script sees MACPILOT_AGENT_NAME=<label>.
+#           One script can appear on several lines under different labels.
+#   script  path of the script to run, relative to the MacPilot directory.
+#   when    daily HH:MM[,HH:MM]             every day at those times
+#           weekly DAY[,DAY] HH:MM[,HH:MM]  DAY is sun mon tue wed thu fri sat
+#           hourly :MM[,:MM] [H-H]          those minutes of every hour, or
+#                                           only of the hours H through H
+#   KEY=value  optional environment variables, one per field. A leading ~/
+#           becomes the home directory. A value cannot contain "|".
+#
+# Blank lines and lines starting with # are ignored.
+#
+# Every "when" becomes StartCalendarInterval entries (never StartInterval,
+# which loses runs across sleep), so "hourly :00,:30 8-18" is 22 entries.
+#
+# Usage:
+#   lib/schedule.sh labels          # print every label, one per line
+#   lib/schedule.sh plist <label>   # print the launchd plist for one label
+#
+# Any mistake in the file (unknown label, bad time, missing script, duplicate
+# label) is an error on stderr and a nonzero exit, with nothing on stdout.
+
+set -e
+
+MACPILOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
+SCHEDULE="$MACPILOT_DIR/config/schedule"
+
+die() {
+  echo "schedule: $*" >&2
+  exit 1
+}
+
+trim() {
+  printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+}
+
+xml() {
+  printf '%s' "$1" | sed 's/&/\&amp;/g;s/</\&lt;/g;s/>/\&gt;/g'
+}
+
+# The lines that describe jobs: no comments, no blank lines.
+entries() {
+  [ -f "$SCHEDULE" ] || die "$SCHEDULE not found"
+  grep -v '^[[:space:]]*#' "$SCHEDULE" | grep -v '^[[:space:]]*$' || true
+}
+
+print_labels() {
+  seen=" "
+  while IFS='|' read -r label _; do
+    label="$(trim "$label")"
+    case "$label" in
+      ""|*[!A-Za-z0-9._-]*) die "bad label: '$label' (use letters, digits, . _ -)" ;;
+    esac
+    case "$seen" in *" $label "*) die "duplicate label: $label" ;; esac
+    seen="$seen$label "
+    echo "$label"
+  done <<EOF
+$(entries)
+EOF
+}
+
+# number <text> <min> <max> <what> — prints the number without leading zeros
+number() {
+  n="$(printf '%s' "$1" | sed 's/^0*//')"
+  n="${n:-0}"
+  case "$1" in ""|*[!0-9]*) die "bad $4: '$1'" ;; esac
+  if [ "$n" -lt "$2" ] || [ "$n" -gt "$3" ]; then
+    die "$4 out of range: $1"
+  fi
+  echo "$n"
+}
+
+weekday_number() {
+  case "$1" in
+    sun) echo 0 ;; mon) echo 1 ;; tue) echo 2 ;; wed) echo 3 ;;
+    thu) echo 4 ;; fri) echo 5 ;; sat) echo 6 ;;
+    *) die "bad day: '$1' (use sun mon tue wed thu fri sat)" ;;
+  esac
+}
+
+# calendar_entry <weekday> <hour> <minute> — an empty argument leaves that
+# key out, which launchd reads as "every". Appends to $calendar.
+calendar_entry() {
+  calendar="$calendar    <dict>
+${1:+      <key>Weekday</key><integer>$1</integer>
+}${2:+      <key>Hour</key><integer>$2</integer>
+}      <key>Minute</key><integer>$3</integer>
+    </dict>
+"
+  calendar_count=$((calendar_count + 1))
+}
+
+# calendar_at <weekday> <HH:MM,HH:MM> — one entry per time
+calendar_at() {
+  for time in $(printf '%s' "$2" | tr ',' ' '); do
+    case "$time" in *:*) ;; *) die "bad time: '$time' (use HH:MM)" ;; esac
+    hour="$(number "${time%%:*}" 0 23 hour)"
+    minute="$(number "${time#*:}" 0 59 minute)"
+    calendar_entry "$1" "$hour" "$minute"
+  done
+}
+
+# Fills $calendar and $calendar_count from a "when" field.
+parse_when() {
+  calendar=""
+  calendar_count=0
+  # shellcheck disable=SC2086
+  set -- $1
+  case "${1:-}" in
+    daily)
+      [ $# -eq 2 ] || die "bad schedule: use 'daily HH:MM'"
+      calendar_at "" "$2"
+      ;;
+    weekly)
+      [ $# -eq 3 ] || die "bad schedule: use 'weekly DAY HH:MM'"
+      for day in $(printf '%s' "$2" | tr ',' ' '); do
+        weekday="$(weekday_number "$day")"
+        calendar_at "$weekday" "$3"
+      done
+      ;;
+    hourly)
+      [ $# -eq 2 ] || [ $# -eq 3 ] || die "bad schedule: use 'hourly :MM [H-H]'"
+      first_hour=""
+      last_hour=""
+      if [ $# -eq 3 ]; then
+        case "$3" in *-*) ;; *) die "bad hour range: '$3' (use H-H)" ;; esac
+        first_hour="$(number "${3%%-*}" 0 23 hour)"
+        last_hour="$(number "${3#*-}" 0 23 hour)"
+        [ "$first_hour" -le "$last_hour" ] || die "bad hour range: '$3'"
+      fi
+      for minute in $(printf '%s' "$2" | tr ',' ' '); do
+        case "$minute" in :*) ;; *) die "bad minute: '$minute' (use :MM)" ;; esac
+        minute="$(number "${minute#:}" 0 59 minute)"
+        if [ -z "$first_hour" ]; then
+          calendar_entry "" "" "$minute"
+        else
+          hour="$first_hour"
+          while [ "$hour" -le "$last_hour" ]; do
+            calendar_entry "" "$hour" "$minute"
+            hour=$((hour + 1))
+          done
+        fi
+      done
+      ;;
+    *)
+      die "bad schedule: '$*' (use daily, weekly or hourly)"
+      ;;
+  esac
+  [ "$calendar_count" -gt 0 ] || die "schedule has no times"
+}
+
+# Fills $environment with plist key/string pairs from "K=v | K=v" fields.
+parse_environment() {
+  environment=""
+  rest="$1"
+  while [ -n "$rest" ]; do
+    pair="${rest%%|*}"
+    case "$rest" in
+      *"|"*) rest="${rest#*|}" ;;
+      *)     rest="" ;;
+    esac
+    pair="$(trim "$pair")"
+    [ -n "$pair" ] || continue
+    case "$pair" in *=*) ;; *) die "bad variable: '$pair' (use KEY=value)" ;; esac
+    key="${pair%%=*}"
+    value="${pair#*=}"
+    case "$key" in
+      ""|[0-9]*|*[!A-Za-z0-9_]*) die "bad variable name: '$key'" ;;
+    esac
+    case "$value" in
+      "~/"*) value="$HOME/${value#"~/"}" ;;
+      "~")   value="$HOME" ;;
+    esac
+    environment="$environment    <key>$key</key>
+    <string>$(xml "$value")</string>
+"
+  done
+}
+
+print_plist() {
+  wanted="$1"
+  print_labels >/dev/null
+
+  found=false
+  while IFS='|' read -r label script when variables; do
+    [ "$(trim "$label")" = "$wanted" ] || continue
+    found=true
+    script="$(trim "$script")"
+    when="$(trim "$when")"
+    break
+  done <<EOF
+$(entries)
+EOF
+  "$found" || die "no such label: $wanted"
+
+  [ -n "$script" ] || die "$wanted: no script"
+  [ -f "$MACPILOT_DIR/$script" ] || die "$wanted: script not found: $script"
+  parse_when "$when"
+  parse_environment "$variables"
+
+  if [ "$calendar_count" -gt 1 ]; then
+    calendar="  <array>
+$calendar  </array>
+"
+  fi
+
+  cat <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.macpilot.$wanted</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>MACPILOT_AGENT_NAME</key>
+    <string>$wanted</string>
+$environment  </dict>
+  <key>ProgramArguments</key>
+  <array>
+    <string>$(xml "$MACPILOT_DIR/$script")</string>
+  </array>
+  <key>StartCalendarInterval</key>
+$calendar  <key>StandardOutPath</key>
+  <string>$(xml "$MACPILOT_DIR/logs/$wanted.out")</string>
+  <key>StandardErrorPath</key>
+  <string>$(xml "$MACPILOT_DIR/logs/$wanted.err")</string>
+</dict>
+</plist>
+EOF
+}
+
+case "${1:-}" in
+  labels) print_labels ;;
+  plist)
+    [ -n "${2:-}" ] || die "usage: schedule.sh plist <label>"
+    print_plist "$2"
+    ;;
+  *) die "usage: schedule.sh labels | plist <label>" ;;
+esac

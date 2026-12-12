@@ -1,8 +1,10 @@
 #!/bin/sh
 # Installs MacPilot agent schedules into launchd.
 #
-# For each selected .plist in plists/, substitutes __MACPILOT_DIR__ with the
-# actual project path, writes to ~/Library/LaunchAgents/, and loads it.
+# config/schedule is the source. For each selected line, lib/schedule.sh
+# generates a launchd plist, which is written to ~/Library/LaunchAgents/ and
+# loaded. Installed com.macpilot.* jobs that are no longer in config/schedule
+# are unloaded and removed, so launchd always matches the file.
 #
 # Usage:
 #   ./install.sh          # Interactive — choose which agents to install
@@ -17,9 +19,10 @@ mkdir -p "$LAUNCH_AGENTS"
 mkdir -p "$MACPILOT_DIR/logs"
 mkdir -p "$MACPILOT_DIR/reports"
 mkdir -p "$MACPILOT_DIR/tmp"
+mkdir -p "$MACPILOT_DIR/state"
 
 # Restrict permissions on dirs that may contain sensitive output
-chmod 700 "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/tmp"
+chmod 700 "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/tmp" "$MACPILOT_DIR/state"
 
 # Enforce restrictive permissions on .env (contains API keys)
 if [ -f "$MACPILOT_DIR/config/.env" ]; then
@@ -28,7 +31,11 @@ fi
 
 # Make agent and library scripts executable
 chmod +x "$MACPILOT_DIR"/agents/*.sh
-chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh 2>/dev/null || true
+chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh
+
+# Every label in config/schedule. A mistake in the file stops here, before
+# anything in launchd changes.
+labels="$("$MACPILOT_DIR/lib/schedule.sh" labels)"
 
 # --- Selection ---
 # When run without --all, displays a numbered list of available agents
@@ -52,15 +59,13 @@ is_selected() {
 if ! "$select_all"; then
   # Display available agents
   total=0
-  for plist in "$MACPILOT_DIR"/plists/*.plist; do
-    [ -f "$plist" ] || continue
+  for label in $labels; do
     total=$((total + 1))
-    agent="$(basename "$plist" .plist | sed 's/^com\.macpilot\.//')"
-    printf "  %d) %s\n" "$total" "$agent"
+    printf "  %d) %s\n" "$total" "$label"
   done
 
   if [ "$total" -eq 0 ]; then
-    echo "No plists found in plists/. Add one and re-run."
+    echo "config/schedule lists no agents. Add a line and re-run."
     exit 0
   fi
 
@@ -80,16 +85,25 @@ if ! "$select_all"; then
   fi
 fi
 
-# --- Install selected plists ---
+# --- Generate selected plists ---
+# All of them are generated before any is installed, so one bad line in
+# config/schedule leaves launchd untouched.
+
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT INT TERM
+
+i=0
+for label in $labels; do
+  i=$((i + 1))
+  is_selected "$i" || continue
+  "$MACPILOT_DIR/lib/schedule.sh" plist "$label" > "$staging/com.macpilot.$label.plist"
+done
+
+# --- Install them ---
 
 count=0
-i=0
-
-for plist in "$MACPILOT_DIR"/plists/*.plist; do
+for plist in "$staging"/*.plist; do
   [ -f "$plist" ] || continue
-  i=$((i + 1))
-
-  is_selected "$i" || continue
 
   name="$(basename "$plist")"
   dest="$LAUNCH_AGENTS/$name"
@@ -98,8 +112,7 @@ for plist in "$MACPILOT_DIR"/plists/*.plist; do
   # Unload if already loaded
   launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
 
-  # Substitute placeholder paths and write to LaunchAgents
-  sed -e "s|__MACPILOT_DIR__|$MACPILOT_DIR|g" -e "s|__HOME__|$HOME|g" "$plist" > "$dest"
+  cp "$plist" "$dest"
 
   # Load
   launchctl bootstrap "gui/$(id -u)" "$dest"
@@ -113,3 +126,19 @@ if [ "$count" -eq 0 ]; then
 else
   echo "Done. $count agent(s) installed."
 fi
+
+# --- Remove jobs no longer in config/schedule ---
+
+for plist in "$LAUNCH_AGENTS"/com.macpilot.*.plist; do
+  [ -f "$plist" ] || continue
+  label="$(basename "$plist" .plist)"
+  listed=false
+  for known in $labels; do
+    [ "com.macpilot.$known" = "$label" ] && listed=true
+  done
+  "$listed" && continue
+
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  rm "$plist"
+  echo "Removed (not in config/schedule): $(basename "$plist")"
+done

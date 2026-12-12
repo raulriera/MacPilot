@@ -8,7 +8,7 @@
 
 Scheduled autonomous Claude agents for macOS. Shell scripts + launchd, nothing else.
 
-Each agent is a `.sh` file with a prompt and a `.plist` that tells macOS when to run it. Agents produce local artifacts — log files, reports, git branches — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes on a branch for you to review.
+Each agent is a `.sh` file with a prompt and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, git branches — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes on a branch for you to review.
 
 ## Requirements
 
@@ -41,7 +41,7 @@ PROJECT_DIR=~/Developer/MyApp
 # GITHUB_TOKEN=...
 ```
 
-Install the schedules:
+Edit `config/schedule` to say what runs when (one line per job: label, script, time, variables), then install the schedules:
 
 ```sh
 ./install.sh
@@ -52,6 +52,8 @@ You'll see a list of available agents — pick the ones you want by number, or t
 ```sh
 ./install.sh --all
 ```
+
+Re-run `./install.sh` after every change to `config/schedule`; jobs you deleted from the file are removed from launchd.
 
 To remove agents, run `./uninstall.sh` — same interactive menu, same `--all` flag.
 
@@ -71,7 +73,7 @@ Open Claude Code in the MacPilot directory and describe what you want:
 
 > "Create an agent that summarizes the git log from the past week and runs every Monday at 9 AM"
 
-Claude has the full project context via CLAUDE.md and will create the script, plist, and wire everything up. Run `./install.sh` to activate it.
+Claude has the full project context via CLAUDE.md and will create the script, add its schedule line, and wire everything up. Run `./install.sh` to activate it.
 
 ## Running manually
 
@@ -89,8 +91,9 @@ Agents can be tested from inside a Claude Code session — the library clears ne
 
 ```
 agents/           Shell scripts — one per agent type
-plists/           launchd plists — one per project/schedule
+config/schedule   Every scheduled job — one line per project/schedule
 lib/macpilot.sh   Shared library (load env, pick runner, run, parse, log, notify)
+lib/schedule.sh   Turns config/schedule into launchd plists
 lib/rotate-logs.sh  Log/report cleanup
 config/.env       Your secrets and project paths (gitignored)
 config/goals.md   Improvement goals for the meta-agent

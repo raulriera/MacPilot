@@ -1,0 +1,20 @@
+# MacPilot schedule: every job launchd runs, one per line.
+#
+#   label | script | when | KEY=value | KEY=value ...
+#
+# when:  daily HH:MM            weekly DAY HH:MM            hourly :MM [H-H]
+#        (DAY is sun mon tue wed thu fri sat; lists like mon,thu or 08:00,20:00 work)
+#
+# The label names the job, its logs and its notifications, so one script can
+# serve several projects under different labels. Variables go one per field;
+# anything not set here falls back to config/.env. Full format: lib/schedule.sh
+#
+# After editing, run ./install.sh. It writes the launchd plists and removes
+# installed jobs that are no longer listed here.
+
+test-xcode-project | agents/test-xcode-project.sh | daily 02:00      | PROJECT_DIR=~/Developer/MyApp | TEST_PLAN=AllTargets
+triage-bugs        | agents/triage-bugs.sh        | daily 08:00
+triage-github      | agents/triage-github.sh      | weekly mon 08:00 | GITHUB_REPO=owner/repo
+digest             | agents/digest.sh             | weekly fri 18:00 | DIGEST_TOPICS=AI LLM,Swift iOS development
+improve            | agents/improve.sh            | weekly sun 04:00
+rotate-logs        | lib/rotate-logs.sh           | weekly sun 03:00
