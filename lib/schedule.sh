@@ -42,6 +42,10 @@
 #   lib/schedule.sh labels          # print every label, one per line
 #   lib/schedule.sh plist <label>   # print the launchd plist for one label
 #   lib/schedule.sh check <label>   # succeed when plist would, printing nothing
+#   lib/schedule.sh jobs            # print label|script|when for every job
+#   lib/schedule.sh run <label>     # run the job's script now, in place of this
+#                                   # process, with the label and variables its
+#                                   # line gives it (launchd is not involved)
 #
 # check is what agents use to ask "is this a job?" (is_scheduled in
 # lib/macpilot.sh), often several times a run, so reading the file starts as
@@ -230,6 +234,7 @@ parse_environment() {
     case "$key" in
       ""|[0-9]*|*[!A-Za-z0-9_]*) die "bad variable name: '$key'" ;;
     esac
+    [ -z "${export_job:-}" ] || export "$key=$value"
     environment="$environment    <key>$key</key>
     <string>$(xml "$value")</string>
 "
@@ -321,5 +326,22 @@ case "${1:-}" in
     [ -n "${2:-}" ] || die "usage: schedule.sh check <label>"
     load_job "$2"
     ;;
-  *) die "usage: schedule.sh labels | plist <label> | check <label>" ;;
+  jobs)
+    print_labels >/dev/null
+    [ -n "$ENTRIES" ] || exit 0
+    while IFS='|' read -r label script when _; do
+      echo "$(trim "$label")|$(trim "$script")|$(trim "$when")"
+    done <<LINES
+$ENTRIES
+LINES
+    ;;
+  run)
+    [ -n "${2:-}" ] || die "usage: schedule.sh run <label>"
+    export_job=1
+    load_job "$2"
+    [ -x "$MACPILOT_DIR/$script" ] || die "$2: $script cannot be run: chmod +x $script"
+    export MACPILOT_AGENT_NAME="$2"
+    exec "$MACPILOT_DIR/$script"
+    ;;
+  *) die "usage: schedule.sh labels | jobs | plist <label> | check <label> | run <label>" ;;
 esac
