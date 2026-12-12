@@ -932,6 +932,18 @@ run_dream same
 assert_eq "dream: the user's own edit is committed" "2" "$(commits)"
 rm -rf "$rt/memory"
 
+# with_timeout: stops a slow command, and leaves no timer behind a fast one
+cat > "$rt/agents/timer.sh" <<'TIMER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+with_timeout "$@"
+TIMER
+timer() { env -i HOME="$sbhome" PATH="/usr/bin:/bin" sh "$rt/agents/timer.sh" "$@"; }
+assert_eq "with_timeout: a fast command's output and exit code" "hi 0" "$({ timer 98761 echo hi; echo " $?"; } | tr -d '\n')"
+assert_eq "with_timeout: no timer left after a fast command" "0" "$(pgrep -f '^sleep 98761$' | wc -l | tr -d ' ')"
+assert_fail "with_timeout: a slow command is stopped" timer 1 sleep 98762
+assert_eq "with_timeout: the stopped command is gone" "0" "$(pgrep -f '^sleep 98762$' | wc -l | tr -d ' ')"
+
 # Ledger: an agent's own notes, fed back into its next prompt
 cat > "$rt/agents/keeper.sh" <<'KEEPER'
 #!/bin/sh

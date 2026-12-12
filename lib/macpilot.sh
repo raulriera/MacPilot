@@ -607,6 +607,8 @@ mark_fetched() {
 # pipeline or with redirections. The watchdog's own output goes to /dev/null
 # so its sleep never holds the caller's stdout open: a "$(...)" around this
 # would otherwise wait for the whole timeout.
+# When the command ends first, the watchdog stops its sleep too, so no timer
+# is left running after the call.
 #
 # Usage: with_timeout SECONDS command [args...]
 
@@ -617,7 +619,12 @@ with_timeout() {
   "$@" <&0 &
   _pid=$!
 
-  ( sleep "$_seconds" && kill "$_pid" 2>/dev/null ) >/dev/null 2>&1 &
+  (
+    sleep "$_seconds" &
+    _sleep=$!
+    trap 'kill "$_sleep" 2>/dev/null' TERM
+    wait "$_sleep" && kill "$_pid" 2>/dev/null
+  ) >/dev/null 2>&1 &
   _watcher=$!
 
   wait "$_pid" 2>/dev/null && _code=0 || _code=$?
