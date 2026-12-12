@@ -13,6 +13,7 @@ set -e
 # state/ holds small counters the library keeps between runs (see Notify).
 # memory/ holds the two notes files every prompt starts with, and the two
 # CAP values are their size limits in characters (see Run agent).
+# inbox/, approved/ and done/ are the approval queue (see Propose).
 umask 077
 
 MACPILOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,11 +22,15 @@ MACPILOT_REPORTS="$MACPILOT_DIR/reports"
 MACPILOT_TMP="$MACPILOT_DIR/tmp"
 MACPILOT_STATE="$MACPILOT_DIR/state"
 MACPILOT_MEMORY="$MACPILOT_DIR/memory"
+MACPILOT_INBOX="$MACPILOT_DIR/inbox"
+MACPILOT_APPROVED="$MACPILOT_DIR/approved"
+MACPILOT_DONE="$MACPILOT_DIR/done"
 MACPILOT_MEMORY_CAP=2200
 MACPILOT_USER_CAP=1375
 MACPILOT_ENV="$MACPILOT_DIR/config/.env"
 
-mkdir -p "$MACPILOT_LOGS" "$MACPILOT_REPORTS" "$MACPILOT_TMP" "$MACPILOT_STATE"
+mkdir -p "$MACPILOT_LOGS" "$MACPILOT_REPORTS" "$MACPILOT_TMP" "$MACPILOT_STATE" \
+  "$MACPILOT_INBOX" "$MACPILOT_APPROVED" "$MACPILOT_DONE"
 
 AGENT_NAME="${MACPILOT_AGENT_NAME:-$(basename "$0" .sh)}"
 
@@ -193,6 +198,42 @@ notify() {
   safe_title="$(printf '%s' "$title" | sed 's/\\/\\\\/g; s/"/\\"/g')"
   safe_message="$(printf '%s' "$message" | sed 's/\\/\\\\/g; s/"/\\"/g')"
   osascript -e "display notification \"$safe_message\" with title \"$safe_title\"" 2>/dev/null || true
+}
+
+# --- Propose ---
+# Anything outward or irreversible (applying changes to the user's files,
+# pushing, posting, sending) is not done by an agent. The agent's shell code
+# writes it down as a small script in inbox/ and stops. The user reads it and,
+# to approve, moves the file to approved/; lib/run-approved.sh runs what it
+# finds there and files it in done/. To reject, the user deletes the file.
+#
+# propose NAME "description" reads the script's commands from stdin and writes
+# inbox/NAME.sh with a header that says who proposed it, what it does and how
+# to approve it. The commands run from the MacPilot directory with set -e. It
+# prints the file's path. Only shell code can call this: a sandboxed model
+# cannot write to inbox/ or approved/, so it can neither propose on its own
+# nor approve anything.
+#
+# Usage: propose "improve-20261212" "Apply the proposed changes" <<ACTION
+#        cp reports/improve-20261212/schedule config/schedule
+#        ACTION
+
+propose() {
+  _file="$MACPILOT_INBOX/$1.sh"
+  {
+    echo "#!/bin/sh"
+    echo "# MacPilot proposal from $AGENT_NAME, $(date '+%Y-%m-%d %H:%M')"
+    echo "# $(printf '%s' "$2" | tr -d '\r\n')"
+    echo "#"
+    echo "# Nothing below has run. To approve it, move this file to approved/:"
+    echo "#   mv \"$_file\" \"$MACPILOT_APPROVED/\""
+    echo "# To reject it, delete this file."
+    echo ""
+    echo "set -e"
+    echo "cd \"$MACPILOT_DIR\""
+    cat
+  } > "$_file"
+  echo "$_file"
 }
 
 # --- With timeout ---

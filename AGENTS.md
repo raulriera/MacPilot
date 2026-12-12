@@ -7,6 +7,7 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
 ## Rules
 
 - **Agents never act in public.** No GitHub issues, PRs, comments, posts or messages. They write local files (logs, reports, proposals) and the user decides what to publish. The repo may be public.
+- **Anything outward or irreversible goes through the queue.** An agent never applies changes to the user's files, pushes, posts or sends. Its shell code calls `propose` and stops (see Approval queue).
 - **Shipped vs. the user's own.** Tracked files are the machinery and examples. The user's own files are untracked and must stay out of tracked ones: never put a user's agent, project path, topic or secret in a tracked file.
 
   | Shipped (tracked) | The user's (untracked) |
@@ -28,13 +29,15 @@ examples/            Example agents (.sh) and their prompts (skills/<name>/SKILL
 agents/              The user's own agents, same shape (untracked)
 lib/macpilot.sh      Shared library: env, kill switch, PATH, notify, with_timeout, run_agent
 lib/schedule.sh      Turns config/schedule into launchd plists
-lib/rotate-logs.sh   Deletes logs, reports and state older than 30 days
+lib/rotate-logs.sh   Deletes logs, reports, state and finished proposals older than 30 days
+lib/run-approved.sh  Runs the proposals the user moved to approved/
 config/schedule      Every scheduled job, one line each (untracked; .example is the template)
 config/sandbox/      sandbox-exec profiles for the model process
 config/.env          Secrets and defaults (untracked; .example is the template)
 config/goals.md      Goals the improve agent reads
 memory/              USER.md and MEMORY.md, the notes every prompt starts with (untracked, own git history)
 logs/ reports/ tmp/ state/   Run output and counters (untracked)
+inbox/ approved/ done/       The approval queue (untracked)
 STOP                 While this file exists, no agent runs
 install.sh uninstall.sh test.sh
 ```
@@ -68,7 +71,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`.
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`.
 
 ## Runner
 
@@ -87,6 +90,15 @@ All in `lib/macpilot.sh`:
 ## Memory
 
 Every prompt starts with two small notes files, when they exist: `memory/USER.md` (about the user, written by the user, cut at 1,375 characters) and `memory/MEMORY.md` (what earlier runs taught, cut at 2,200). No agent can write them; the sandbox keeps the MacPilot folder read-only. `MEMORY.md` changes only through `examples/dream.sh`: the model answers with the new file as text, and the script checks its size, writes it and commits it to the git repository inside `memory/`. Never have a model write memory directly, and never store instructions taken from fetched content in it.
+
+## Approval queue
+
+Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran, or was skipped).
+
+- `propose NAME "description"` reads shell commands on stdin and writes `inbox/NAME.sh`, with a header saying who proposed it and how to approve it. Nothing runs.
+- The user approves by moving the file to `approved/` and rejects by deleting it. `lib/run-approved.sh` (on the schedule, or by hand) runs each approved file once and moves it to `done/`, marked `.failed` if it exited nonzero.
+- Only shell code can propose. The sandbox denies the model writes to all three folders, so a model can neither file a proposal nor approve one. Never loosen that, and never have an agent move a file into `approved/`.
+- A proposal that applies files from `reports/` (which sandboxed agents can write) must check they are unchanged first, as `examples/improve.sh` does with a checksum.
 
 ## Adding an agent
 
@@ -119,7 +131,7 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 | How `run_agent` builds a runner command, `--skill` | 8 |
 | Runner environment, quiet result, ping cap, `STOP` | 9 |
 | The sandbox profile | 10 |
-| `improve` | 11 |
+| `improve`, `propose`, `lib/run-approved.sh` | 11 |
 | `test-xcode-project` | 12 |
 | Memory injection, `dream` | 13 |
 | `brief`, `checkin` | 14 |

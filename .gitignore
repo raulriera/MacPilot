@@ -6,6 +6,9 @@ reports/
 tmp/
 state/
 memory/
+inbox/
+approved/
+done/
 STOP
 .DS_Store
 *.profraw

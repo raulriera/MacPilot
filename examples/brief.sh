@@ -10,7 +10,8 @@ days="${BRIEF_DAYS:-1}"
 report_file="$MACPILOT_REPORTS/brief-$(date +%Y%m%d).md"
 
 # The end of each recent log (run_agent's .log and launchd's .err) and the
-# start of each recent report. Its own files are left out.
+# start of each recent report, plus the proposals waiting in inbox/. Its own
+# files are left out.
 evidence="$(
   find "$MACPILOT_LOGS" -maxdepth 1 \( -name '*.log' -o -name '*.err' \) -size +0 -mtime -"$days" \
     ! -name "$AGENT_NAME.*" 2>/dev/null | sort | while IFS= read -r file; do
@@ -21,6 +22,12 @@ evidence="$(
   find "$MACPILOT_REPORTS" -maxdepth 1 -name '*.md' -mtime -"$days" ! -name 'brief-*' 2>/dev/null | sort | tail -10 | while IFS= read -r file; do
     echo "=== report: reports/$(basename "$file") (first 15 lines) ==="
     head -15 "$file"
+    echo ""
+  done
+  for file in "$MACPILOT_INBOX"/*.sh; do
+    [ -f "$file" ] || continue
+    echo "=== waiting for your approval: inbox/$(basename "$file") ==="
+    sed -n '2,3p' "$file"
     echo ""
   done
 )"

@@ -93,6 +93,17 @@ git -C memory log -p
 
 Delete a line from either file whenever it is wrong; the next run simply stops seeing it.
 
+## Approving what agents propose
+
+Agents never change your files, push or post on their own. When one wants to, it leaves a small script in `inbox/` and stops. Read it (it is a few lines of shell), then:
+
+```sh
+mv inbox/improve-20261212.sh approved/   # approve
+rm inbox/improve-20261212.sh             # or reject
+```
+
+The `approved` schedule line runs approved scripts within five minutes, or run `lib/run-approved.sh` yourself. Each runs once and ends up in `done/`. The morning brief lists what is waiting. Today `improve` is the agent that uses the queue; your own agents can with `propose`.
+
 ## Choosing a runner
 
 The model CLI is one variable, set in `config/.env`, on a schedule line, or inline:
@@ -113,7 +124,8 @@ MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./examples/diges
 - **Local only.** Agents never open issues, PRs or comments. They write files; you decide what to publish.
 - **Sandboxed model.** The model runs under macOS's built-in `sandbox-exec`: it can write only to temp folders, its own state, `reports/` and `tmp/`, and cannot read `config/.env` or folders like `~/.ssh`. The profile is `config/sandbox/default.sb`. It does not filter the network.
 - **No secrets in the model process.** Your `.env` is used by the agent's shell code; the model starts with a clean environment.
-- **Kill switch.** `touch STOP` pauses every agent.
+- **Approval queue.** Changes to your agents wait in `inbox/` until you move them to `approved/`. The model cannot write to either folder.
+- **Kill switch.** `touch STOP` pauses every agent, and holds approved proposals.
 - **Notification cap.** At most `MACPILOT_PING_CAP` notifications a day (default 5). An agent with nothing to report stays silent.
 - **Limits.** Every run has a timeout; turn limits apply where the runner supports them.
 
@@ -163,6 +175,7 @@ config/sandbox/   Sandbox profiles for the model process
 config/.env       Your secrets and project paths (gitignored)
 config/goals.md   Improvement goals for the meta-agent
 memory/           Notes every prompt starts with (gitignored, own git history)
+inbox/ approved/ done/   Proposals waiting, approved, and finished (gitignored)
 logs/             Execution logs
 reports/          Agent output (triage reports, fix plans, etc.)
 ```

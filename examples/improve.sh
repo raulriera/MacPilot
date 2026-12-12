@@ -2,8 +2,8 @@
 # No additional env vars — works on your own agents/ and config/schedule
 #
 # Proposes improvements to the agents you actually run. Your files are never
-# changed: the model edits a copy in reports/improve-<date>/, and you apply
-# what you like. Nothing here needs git, so it works on agents/ and
+# changed: the model edits a copy in reports/improve-<date>/, and the step that
+# would apply it waits in inbox/ until you approve it. Nothing here needs git, so it works on agents/ and
 # config/schedule even though git ignores them.
 . "$(dirname "$0")/../lib/macpilot.sh"
 
@@ -81,6 +81,23 @@ else
 - $labels"
 fi
 
+# File the apply step in the inbox. It runs only if the user approves it, and
+# only if the proposal folder is still what it was when it was checked here:
+# reports/ is writable by sandboxed agents, so the step carries a checksum.
+proposal_sum() { (cd "$1" && find . -type f -exec cksum {} + | sort | cksum); }
+if [ -z "$problems" ]; then
+  sum="$(proposal_sum "$MACPILOT_REPORTS/improve-$TODAY")"
+  propose "improve-$TODAY" "Apply improve's proposed changes to agents/ and config/schedule (read reports/improve-$TODAY.md first)" > /dev/null <<ACTION
+if [ "\$(cd "reports/improve-$TODAY" && find . -type f -exec cksum {} + | sort | cksum)" != "$sum" ]; then
+  echo "reports/improve-$TODAY changed after it was proposed. Nothing applied." >&2
+  exit 1
+fi
+cp -R "reports/improve-$TODAY/agents/." agents/
+cp "reports/improve-$TODAY/schedule" config/schedule
+echo "Applied. If the schedule changed, run ./install.sh to reload it."
+ACTION
+fi
+
 change_count="$(printf '%s\n' "$changes" | grep -c '')"
 
 {
@@ -98,11 +115,13 @@ change_count="$(printf '%s\n' "$changes" | grep -c '')"
   echo "cd $MACPILOT_DIR"
   echo "diff -ru agents reports/improve-$TODAY/agents     # what would change in your agents"
   echo "diff -u config/schedule reports/improve-$TODAY/schedule"
-  echo ""
-  echo "# Apply everything, then reload the schedule:"
-  echo "cp -R reports/improve-$TODAY/agents/. agents/"
-  echo "cp reports/improve-$TODAY/schedule config/schedule"
-  echo "./install.sh"
+  if [ -z "$problems" ]; then
+    echo ""
+    echo "# Apply everything by approving the proposal in the inbox:"
+    echo "mv inbox/improve-$TODAY.sh approved/"
+    echo "lib/run-approved.sh     # or wait for its next scheduled run"
+    echo "./install.sh            # only if the schedule changed"
+  fi
   echo '```'
 } >> "$REPORT"
 
@@ -113,4 +132,4 @@ if [ -n "$problems" ]; then
 fi
 
 echo "Proposal ready ($change_count file(s) differ). See $REPORT"
-notify "MacPilot: $AGENT_NAME" "Proposal ready: $change_count file(s) differ. Review reports/improve-$TODAY.md"
+notify "MacPilot: $AGENT_NAME" "Proposal ready: $change_count file(s) differ. Review reports/improve-$TODAY.md, then approve inbox/improve-$TODAY.sh"

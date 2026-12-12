@@ -37,7 +37,11 @@ chmod 700 "$MACPILOT_DIR/memory"
 for script in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/examples/*.sh; do
   [ -f "$script" ] && chmod +x "$script"
 done
-chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh
+chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh "$MACPILOT_DIR"/lib/run-approved.sh
+
+# The approval queue: proposals wait in inbox/, run from approved/, end in done/
+mkdir -p "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
+chmod 700 "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
 
 # Every label in config/schedule. A mistake in the file stops here, before
 # anything in launchd changes.

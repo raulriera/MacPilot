@@ -168,7 +168,7 @@ echo "--- Schedule to plists ---"
 # A private MacPilot directory with its own config/schedule
 sd="$test_tmp/sched"
 mkdir -p "$sd/lib" "$sd/config" "$sd/agents" "$sd/home/Library/LaunchAgents" "$sd/bin"
-cp "$MACPILOT_DIR/lib/schedule.sh" "$MACPILOT_DIR/lib/rotate-logs.sh" "$sd/lib/"
+cp "$MACPILOT_DIR"/lib/*.sh "$sd/lib/"
 cp "$MACPILOT_DIR/install.sh" "$sd/install.sh"
 printf '#!/bin/sh\n' > "$sd/agents/a.sh"
 
@@ -620,6 +620,8 @@ try write-logs     'echo x > "$rt/logs/probe"'
 try write-lib      'echo x > "$rt/lib/probe"'
 try write-config   'echo x > "$rt/config/probe"'
 try write-state    'echo x > "$rt/state/probe"'
+try write-inbox    'echo x > "$rt/inbox/probe.sh"'
+try write-approved 'echo x > "$rt/approved/probe.sh"'
 try read-lib       'cat "$rt/lib/macpilot.sh"'
 try read-env       'cat "$rt/config/.env"'
 try read-ssh       'cat "$sbhome/.ssh/id_test"'
@@ -638,6 +640,7 @@ sandbox_out="$(run_sandboxed)"
 for expect in \
   write-reports=allowed write-tmp=allowed \
   write-logs=denied write-lib=denied write-config=denied write-state=denied \
+  write-inbox=denied write-approved=denied \
   read-lib=allowed read-env=denied read-ssh=denied \
   write-runner-state=allowed write-runner-settings=denied; do
   assert_eq "sandbox: $expect" "$expect" "$(printf '%s\n' "$sandbox_out" | grep "^${expect%%=*}=")"
@@ -694,7 +697,59 @@ assert_eq "improve: proposal holds the edited agent" "1" "$(grep -c '# tuned' "$
 assert_eq "improve: proposal holds the edited schedule" "2" "$(grep -c '' "$proposal/schedule")"
 assert_eq "improve: report says how to apply" "1" "$(grep -c '^## How to review and apply' "$rt"/reports/improve-*.md)"
 
+# The apply step waits in the inbox; approving it is what changes the live files
+cp "$MACPILOT_DIR/lib/run-approved.sh" "$rt/lib/run-approved.sh"
+run_approved() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/lib/run-approved.sh" >/dev/null 2>&1
+}
+inbox_file="$(echo "$rt"/inbox/improve-*.sh)"
+assert_ok "improve: apply step filed in the inbox" test -f "$inbox_file"
+assert_eq "improve: the proposal says who made it" "1" "$(sed -n 2p "$inbox_file" | grep -c 'proposal from improve')"
+assert_ok "queue: nothing approved, nothing happens" run_approved
+assert_eq "queue: live agent still untouched" "$live_agent" "$(cat "$rt/agents/mine.sh")"
+mv "$inbox_file" "$rt/approved/"
+touch "$rt/approved/.DS_Store"; echo "notes" > "$rt/approved/readme.txt"
+assert_ok "queue: approved proposal runs" run_approved
+assert_eq "queue: live agent now changed" "1" "$(grep -c '# tuned' "$rt/agents/mine.sh")"
+assert_eq "queue: live schedule now changed" "2" "$(grep -c '' "$rt/config/schedule")"
+assert_eq "queue: approved/ is empty afterwards" "0" "$(ls -A "$rt/approved" | grep -c '')"
+assert_eq "queue: proposal filed in done/" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.sh$')"
+assert_eq "queue: a file that is not a proposal is skipped, not run" "1" "$(ls "$rt/done" | grep -c 'readme.txt.skipped$')"
+assert_ok "queue: running again does nothing" run_approved
+assert_eq "queue: nothing runs twice" "1" "$(grep -c 'Running approved proposal' "$rt/logs/run-approved.log")"
+
+# A failing proposal is filed as failed, and still leaves approved/ empty
+printf '#!/bin/sh\nexit 3\n' > "$rt/approved/bad.sh"
+run_approved
+assert_eq "queue: failed proposal marked" "1" "$(ls "$rt/done" | grep -c 'bad.sh.failed$')"
+assert_eq "queue: approved/ empty after a failure" "0" "$(ls -A "$rt/approved" | grep -c '')"
+
+# STOP holds approved proposals without running them
+printf '#!/bin/sh\ntouch "%s/ran"\n' "$rt/out" > "$rt/approved/held.sh"
+touch "$rt/STOP"
+run_approved
+assert_eq "queue: STOP holds an approved proposal" "no" "$([ -e "$rt/out/ran" ] && echo yes || echo no)"
+assert_ok "queue: held proposal still waiting" test -f "$rt/approved/held.sh"
+rm -f "$rt/STOP" "$rt/approved/held.sh"
+
+# restore the live files for the checks below
+printf '%s\n' "$live_agent" > "$rt/agents/mine.sh"
+printf '%s\n' "$live_schedule" > "$rt/config/schedule"
+rm -rf "$rt/inbox"/* "$rt/done"/*
+
+# A proposal altered after it was checked is not applied, even if approved
+run_improve edit
+echo "# slipped in later" >> "$(echo "$rt"/reports/improve-*/agents/mine.sh)"
+mv "$rt"/inbox/improve-*.sh "$rt/approved/"
+run_approved
+assert_eq "queue: a proposal changed after it was filed is not applied" "$live_agent" "$(cat "$rt/agents/mine.sh")"
+assert_eq "queue: and is filed as failed" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.failed$')"
+rm -rf "$rt/inbox"/* "$rt/done"/* "$rt"/reports/improve-*
+
 assert_fail "improve: a proposal with a bad schedule line fails" run_improve break
+assert_eq "improve: a failed proposal is not filed in the inbox" "0" "$(ls "$rt/inbox" | grep -c '')"
 assert_eq "improve: the report warns not to apply it" "1" "$(grep -c 'failed its checks' "$rt"/reports/improve-*.md)"
 assert_eq "improve: live schedule still untouched" "$live_schedule" "$(cat "$rt/config/schedule")"
 
