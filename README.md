@@ -10,6 +10,8 @@ Scheduled autonomous agents for macOS. Shell scripts + launchd, nothing else. Ru
 
 Each agent is a `.sh` file, a prompt in a `SKILL.md` file, and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, proposals — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes to your agents in a folder for you to review and apply.
 
+For a picture of how each part works, see [docs/](docs/README.md).
+
 ## Requirements
 
 - A model CLI: [Claude Code](https://code.claude.com/docs/en/cli-reference) (`claude`) by default; see [Choosing a runner](#choosing-a-runner)

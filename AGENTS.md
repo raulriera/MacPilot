@@ -2,7 +2,7 @@
 
 Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a launchd schedule. No app, no framework, no compilation. Plain files and folders, vendor neutral, local.
 
-`README.md` covers setup and day-to-day use. This file is what you need to change the code. Each section of `lib/macpilot.sh` and `lib/schedule.sh` has a doc comment that explains it in full; read those rather than guessing.
+`README.md` covers setup and day-to-day use, and `docs/` explains each feature to a newcomer with one diagram a page (keep a page's diagram in step when you change its feature). This file is what you need to change the code. Each section of `lib/macpilot.sh` and `lib/schedule.sh` has a doc comment that explains it in full; read those rather than guessing.
 
 ## Rules
 
@@ -26,6 +26,7 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
 ## Layout
 
 ```
+docs/                One page and one diagram per feature, for readers new to MacPilot
 examples/            Example agents (.sh) and their prompts (skills/<name>/SKILL.md)
 agents/              The user's own agents, same shape (untracked)
 lib/macpilot.sh      Shared library: env, kill switch, PATH, notify, with_timeout, run_agent
