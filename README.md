@@ -22,9 +22,10 @@ Each agent is a `.sh` file with a prompt and a line in `config/schedule` that sa
 git clone https://github.com/raulriera/MacPilot.git
 cd MacPilot
 
-# Create your config from the template
+# Create your config and schedule from the templates
 cp config/.env.example config/.env
 chmod 600 config/.env
+cp config/schedule.example config/schedule
 ```
 
 Edit `config/.env` with your values:
@@ -40,6 +41,8 @@ PROJECT_DIR=~/Developer/MyApp
 # BUGSNAG_API_KEY=...
 # GITHUB_TOKEN=...
 ```
+
+The agents in `examples/` ship with MacPilot as starting points. Your own agents go in `agents/`, which git ignores, as it does `config/schedule` and `config/.env`, so pulling updates never touches them. Copy an example into `agents/` to change it, or schedule it straight from `examples/`.
 
 Edit `config/schedule` to say what runs when (one line per job: label, script, time, variables), then install the schedules:
 
@@ -73,16 +76,16 @@ Open Claude Code in the MacPilot directory and describe what you want:
 
 > "Create an agent that summarizes the git log from the past week and runs every Monday at 9 AM"
 
-Claude has the full project context via CLAUDE.md and will create the script, add its schedule line, and wire everything up. Run `./install.sh` to activate it.
+Claude has the full project context via CLAUDE.md and will create the script in `agents/`, add its schedule line, and wire everything up. Run `./install.sh` to activate it.
 
 ## Running manually
 
 ```sh
 # Run with .env defaults
-./agents/example.sh
+./examples/example.sh
 
 # Override per-run
-PROJECT_DIR=~/Developer/OtherApp ./agents/test-xcode-project.sh
+PROJECT_DIR=~/Developer/OtherApp ./examples/test-xcode-project.sh
 ```
 
 Agents can be tested from inside a Claude Code session — the library clears nesting env vars automatically.
@@ -90,8 +93,9 @@ Agents can be tested from inside a Claude Code session — the library clears ne
 ## Project structure
 
 ```
-agents/           Shell scripts — one per agent type
-config/schedule   Every scheduled job — one line per project/schedule
+examples/         Example agents that ship with MacPilot
+agents/           Your own agents (gitignored)
+config/schedule   Every scheduled job — one line per project/schedule (gitignored)
 lib/macpilot.sh   Shared library (load env, pick runner, run, parse, log, notify)
 lib/schedule.sh   Turns config/schedule into launchd plists
 lib/rotate-logs.sh  Log/report cleanup

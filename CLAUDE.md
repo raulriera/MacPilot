@@ -30,11 +30,23 @@ Agents never take public-facing actions — no opening GitHub issues, no creatin
 
 If you need to guide an agent mid-task or have a conversation, use `claude` interactively in your terminal. Scheduled agents should be self-contained enough to run without supervision.
 
+## Yours vs. shipped
+
+MacPilot ships the machinery and a set of example agents. What you run is yours and git ignores it:
+
+| Shipped (tracked) | Yours (untracked) |
+|---|---|
+| `examples/*.sh` — example agents | `agents/*.sh` — the agents you actually run |
+| `config/schedule.example` | `config/schedule` |
+| `config/.env.example` | `config/.env` |
+
+To use an example, either schedule it where it is (`examples/digest.sh` in a schedule line) or copy it to `agents/` and edit the copy. Never put a user's own agent, project path or topic into a tracked file. Agents in `agents/` and `examples/` work the same way: both source `../lib/macpilot.sh`.
+
 ## How It Works
 
 ### An agent is a script and a schedule line
 
-**1. A shell script** (`agents/test-xcode-project.sh`):
+**1. A shell script** (`examples/test-xcode-project.sh`):
 
 ```sh
 #!/bin/sh
@@ -57,7 +69,7 @@ run_agent "Run the $TEST_PLAN test plan and propose fixes for any failures. ..."
 
 ```
 # label            | script                       | when        | variables, one per field
-test-xcode-project | agents/test-xcode-project.sh | daily 02:00 | PROJECT_DIR=~/Developer/MyApp | TEST_PLAN=AllTargets
+test-xcode-project | examples/test-xcode-project.sh | daily 02:00 | PROJECT_DIR=~/Developer/MyApp | TEST_PLAN=AllTargets
 ```
 
 - **label** — names the job: the launchd label is `com.macpilot.<label>`, logs are `logs/<label>.*`, and the script sees `MACPILOT_AGENT_NAME=<label>`
@@ -79,7 +91,7 @@ For example, `test-xcode-project.sh` can test any Xcode project. Add one line pe
 You can also override env vars inline when running manually:
 
 ```sh
-PROJECT_DIR=~/Developer/OtherApp TEST_PLAN=UnitTests ./agents/test-xcode-project.sh
+PROJECT_DIR=~/Developer/OtherApp TEST_PLAN=UnitTests ./examples/test-xcode-project.sh
 ```
 
 The `.env` file provides defaults. Variables already set in the environment (via inline override or a schedule line) are not overwritten by `.env`.
@@ -114,12 +126,12 @@ The model CLI is a variable, so no vendor is required. Set these in `config/.env
 | `MACPILOT_RUNNER_ENV` | empty | Names of environment variables the runner may see, space-separated (see Safety) |
 
 ```sh
-MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./agents/digest.sh
+MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./examples/digest.sh
 ```
 
 `run_agent` flags reach each runner as far as it supports them: `claude` gets all of them; `acpx` gets the model, `--max-turns` and `--allowed-tools` (which it forwards only to adapters that support them); `opencode` gets the model; any other command gets only the prompt. `--timeout` always applies, because the shell enforces it. `acpx` runs with `--approve-all` and `opencode` with `--auto`, since nobody can answer a permission prompt, so on those runners a tool allowlist is not a boundary. Until model runs are sandboxed, use them only for agents like `digest`, where the model needs no tools, secrets or network.
 
-An agent that should work with every runner asks the model for text only and does the fetching and file writing in shell, as `agents/digest.sh` does.
+An agent that should work with every runner asks the model for text only and does the fetching and file writing in shell, as `examples/digest.sh` does.
 
 ### Safety
 
@@ -174,21 +186,24 @@ Set `PROJECT_DIR` in `config/.env` for a default, or override per schedule line 
 
 ```
 MacPilot/
-  agents/              # One .sh file per agent
-    example.sh         # Example agent (ships as a template)
+  examples/            # Example agents that ship with MacPilot
+    example.sh         # Minimal starter template
     triage-bugs.sh     # BugSnag error triage
     triage-github.sh   # GitHub issues triage
     test-xcode-project.sh  # Run Xcode test plans
     improve.sh         # Self-improving meta-agent (proposes changes on a branch)
     digest.sh          # Weekly Reddit + HN digest per topic
+  agents/              # Your own agents (untracked)
   lib/
     macpilot.sh        # Shared library (load env, pick runner, run, parse, log, notify)
     schedule.sh        # Turns config/schedule into launchd plists
     rotate-logs.sh     # Deletes logs, reports and state older than 30 days
   config/
-    schedule           # Every scheduled job, one line each
+    schedule.example   # Template for the schedule
+    schedule           # Every scheduled job, one line each (yours, untracked)
     sandbox/default.sb # What a sandboxed model process may write and read
     .env.example       # Template for secrets and project paths
+    .env               # Secrets and project paths (yours, untracked)
     goals.md           # User-directed improvement goals for the meta-agent
   tmp/                 # Temporary data files (cleaned up after each run)
   state/               # Counters the library keeps between runs (daily ping counts)
@@ -212,7 +227,11 @@ cp config/.env.example config/.env
 # Edit config/.env with your API keys and PROJECT_DIR
 chmod 600 config/.env
 
-# 3. Install schedules
+# 3. Say what runs when
+cp config/schedule.example config/schedule
+# Edit config/schedule: keep the examples you want, add your own agents
+
+# 4. Install schedules
 ./install.sh
 ```
 
@@ -224,7 +243,8 @@ chmod 600 config/.env
 
 These files exist as templates and references. Agents (including the improve agent) must never modify them or add schedule lines for them:
 
-- `agents/example.sh` — ships as a starter template for new users
+- `examples/example.sh` — ships as a starter template for new users
+- `agents/` and `config/schedule` — the user's own agents and schedule; change them only when the user asks
 - `config/.env` — contains secrets and user-specific paths
 - `config/.env.example` — template showing available config variables (adding new documented variables is OK)
 - Any file whose sole purpose is documentation or demonstration
@@ -239,15 +259,15 @@ These files exist as templates and references. Agents (including the improve age
 
 Run `./test.sh` before every push. When adding or modifying agents, library code, or the schedule, update `test.sh` to cover the new behavior. Specifically:
 
-- **New agent** — add an env var guard test (section 7) that verifies it exits nonzero without its required env vars
-- **New schedule line** — automatically covered: section 2 generates and lints a plist for every line of `config/schedule`
+- **New example agent** — add an env var guard test (section 7) that verifies it exits nonzero without its required env vars
+- **New schedule line** — automatically covered: section 2 generates and lints a plist for every line of `config/schedule.example`, and of `config/schedule` when it exists
 - **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, section 9 for the runner environment, quiet results, the ping cap and `STOP`, section 10 for the sandbox profile, etc.)
 - **Changes to `lib/schedule.sh`, `install.sh` or `uninstall.sh`** — update the selection tests (sections 3-4) or the schedule parsing and install tests (section 5)
 
 ## Adding a New Agent
 
-1. Create `agents/my-task.sh` — source the lib, guard on required env vars, call `run_agent` with your prompt. Fetch data and write files in shell, and pass `--sandbox default` unless the model truly needs more access
-2. Add a line to `config/schedule` — label, script, when, and any variables
+1. Create `agents/my-task.sh` (the user's own, untracked) or, for an agent meant to ship with MacPilot, `examples/my-task.sh` — source the lib, guard on required env vars, call `run_agent` with your prompt. Fetch data and write files in shell, and pass `--sandbox default` unless the model truly needs more access
+2. Add a line to `config/schedule` — label, script, when, and any variables (and to `config/schedule.example` if the agent ships)
 3. Add env var guard tests to `test.sh` and verify they pass (`./test.sh`)
 4. Run `./install.sh` to activate it
 
@@ -320,12 +340,14 @@ Manual run: `lib/rotate-logs.sh [days]`
 
 ## Example Agents
 
+These live in `examples/` and are meant to be copied or scheduled as they are.
+
 ### Nightly Xcode test run (2 AM)
 
 Runs an Xcode test plan, analyzes failures, and writes a fix plan. Reusable across projects via env vars.
 
 ```sh
-PROJECT_DIR=~/Developer/MyApp TEST_PLAN=AllTargets ./agents/test-xcode-project.sh
+PROJECT_DIR=~/Developer/MyApp TEST_PLAN=AllTargets ./examples/test-xcode-project.sh
 ```
 
 **You wake up:** notification says "All 295 tests pass" or "3 failures — fix plan written." You open the report in `reports/` and decide what to act on.
@@ -335,7 +357,7 @@ PROJECT_DIR=~/Developer/MyApp TEST_PLAN=AllTargets ./agents/test-xcode-project.s
 Fetches the top error, analyzes it in the context of the actual codebase, and writes a fix plan to a local file.
 
 ```sh
-PROJECT_DIR=~/Developer/MyApp ./agents/triage-bugs.sh
+PROJECT_DIR=~/Developer/MyApp ./examples/triage-bugs.sh
 ```
 
 ### GitHub issues triage
@@ -343,7 +365,7 @@ PROJECT_DIR=~/Developer/MyApp ./agents/triage-bugs.sh
 Fetches all open issues, groups duplicates, ranks by severity, and writes a prioritized triage report.
 
 ```sh
-./agents/triage-github.sh
+./examples/triage-github.sh
 ```
 
 ### Weekly self-improvement (Sunday 4 AM)
@@ -351,7 +373,7 @@ Fetches all open issues, groups duplicates, ranks by severity, and writes a prio
 Reads `config/goals.md`, recent logs, and reports, then proposes improvements to MacPilot itself on a git branch.
 
 ```sh
-./agents/improve.sh
+./examples/improve.sh
 ```
 
 **You review:** `git diff main..improve/20260222`, read `reports/improve-20260222.md`, cherry-pick or merge what you like.
@@ -361,7 +383,7 @@ Reads `config/goals.md`, recent logs, and reports, then proposes improvements to
 Fetches top posts from Reddit and Hacker News for each topic in shell, hands them to the model in the prompt, and saves the model's answer as that topic's report. The model uses no tools, so it runs on any runner.
 
 ```sh
-DIGEST_TOPICS="AI LLM,Swift iOS development" ./agents/digest.sh
+DIGEST_TOPICS="AI LLM,Swift iOS development" ./examples/digest.sh
 ```
 
 **Friday evening:** you get a notification per topic. Open `reports/digest-ai-llm-<date>.md` and `reports/digest-swift-ios-development-<date>.md` to catch up on the week.

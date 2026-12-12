@@ -1,4 +1,6 @@
 config/.env
+config/schedule
+agents/
 logs/
 reports/
 tmp/

@@ -54,7 +54,7 @@ assert_fail() {
 # ============================================================
 echo "--- Syntax validation ---"
 
-for f in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/lib/*.sh \
+for f in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/examples/*.sh "$MACPILOT_DIR"/lib/*.sh \
          "$MACPILOT_DIR"/install.sh "$MACPILOT_DIR"/uninstall.sh \
          "$MACPILOT_DIR"/test.sh; do
   [ -f "$f" ] || continue
@@ -67,12 +67,24 @@ done
 # ============================================================
 echo "--- Schedule validation ---"
 
-# Every line of the real config/schedule must produce a valid plist
-assert_ok "config/schedule parses" "$MACPILOT_DIR/lib/schedule.sh" labels
-for label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>/dev/null); do
-  "$MACPILOT_DIR/lib/schedule.sh" plist "$label" > "$test_tmp/$label.plist" 2>/dev/null || true
-  assert_ok "plutil -lint generated $label" plutil -lint "$test_tmp/$label.plist"
-done
+# Every line of config/schedule.example must produce a valid plist, and so
+# must the user's own config/schedule when there is one. Each is checked in a
+# copy of the repo's scripts, so nothing here depends on the working copy.
+check_schedule() {
+  name="$1"; file="$2"
+  cs="$test_tmp/check-$name"
+  mkdir -p "$cs/config"
+  cp -R "$MACPILOT_DIR/lib" "$MACPILOT_DIR/examples" "$cs/"
+  [ -d "$MACPILOT_DIR/agents" ] && cp -R "$MACPILOT_DIR/agents" "$cs/"
+  cp "$file" "$cs/config/schedule"
+  assert_ok "$name parses" sh "$cs/lib/schedule.sh" labels
+  for label in $(sh "$cs/lib/schedule.sh" labels 2>/dev/null); do
+    sh "$cs/lib/schedule.sh" plist "$label" > "$cs/$label.plist" 2>/dev/null || true
+    assert_ok "$name: plutil -lint $label" plutil -lint "$cs/$label.plist"
+  done
+}
+check_schedule "config/schedule.example" "$MACPILOT_DIR/config/schedule.example"
+[ -f "$MACPILOT_DIR/config/schedule" ] && check_schedule "config/schedule" "$MACPILOT_DIR/config/schedule"
 
 # ============================================================
 # 3. Selection logic (is_selected)
@@ -206,6 +218,9 @@ for bad in \
   write_schedule "$bad"
   assert_fail "rejected: $bad" sched plist x
 done
+write_schedule "# only a comment" ""
+assert_eq "a schedule with no jobs lists nothing" "" "$(sched labels)"
+assert_ok "a schedule with no jobs is not an error" sched labels
 write_schedule "bad label | agents/a.sh | daily 08:00"
 assert_fail "rejected: label with a space" sched labels
 write_schedule "x | agents/a.sh | daily 08:00" "x | agents/a.sh | daily 09:00"
@@ -228,6 +243,14 @@ assert_eq "install writes one plist per line" "com.macpilot.one.plist com.macpil
 assert_ok "installed plist is valid" plutil -lint "$la/com.macpilot.one.plist"
 assert_eq "install loads each job" "2" "$(grep -c '^bootstrap ' "$sd/launchctl.log")"
 assert_eq "install unloads the stale job" "1" "$(grep -c '^bootout .*/com.macpilot.stale$' "$sd/launchctl.log")"
+
+# No config/schedule yet: install says how to start and changes nothing
+mv "$sd/config/schedule" "$sd/config/schedule.saved"
+: > "$sd/launchctl.log"
+assert_fail "install fails without config/schedule" run_install
+assert_eq "no schedule: no launchctl calls" "0" "$(grep -c '' "$sd/launchctl.log")"
+assert_eq "no schedule: installed jobs kept" "2" "$(ls "$la" | grep -c '^com.macpilot')"
+mv "$sd/config/schedule.saved" "$sd/config/schedule"
 
 # A broken schedule changes nothing
 write_schedule "one | agents/a.sh | daily 08:00" "two | agents/a.sh | daily 99:00"
@@ -340,7 +363,7 @@ STUB
 
 # Copy agent scripts into the temp dir (relative source path resolves to our stub)
 for agent in test-xcode-project triage-bugs triage-github digest; do
-  cp "$MACPILOT_DIR/agents/$agent.sh" "$test_tmp/agents/$agent.sh"
+  cp "$MACPILOT_DIR/examples/$agent.sh" "$test_tmp/agents/$agent.sh"
   chmod +x "$test_tmp/agents/$agent.sh"
 done
 

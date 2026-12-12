@@ -29,8 +29,13 @@ if [ -f "$MACPILOT_DIR/config/.env" ]; then
   chmod 600 "$MACPILOT_DIR/config/.env"
 fi
 
+# agents/ holds your own agents (git ignores it); examples/ ships with MacPilot
+mkdir -p "$MACPILOT_DIR/agents"
+
 # Make agent and library scripts executable
-chmod +x "$MACPILOT_DIR"/agents/*.sh
+for script in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/examples/*.sh; do
+  [ -f "$script" ] && chmod +x "$script"
+done
 chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh
 
 # Every label in config/schedule. A mistake in the file stops here, before

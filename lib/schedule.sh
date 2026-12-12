@@ -1,14 +1,16 @@
 #!/bin/sh
 # schedule.sh — turns config/schedule into launchd plists.
 #
-# config/schedule is the one place schedules are written. Each line is:
+# config/schedule is the one place schedules are written. It is yours and git
+# ignores it; config/schedule.example is the template. Each line is:
 #
 #   label | script | when | KEY=value | KEY=value ...
 #
 #   label   names the job: the plist is com.macpilot.<label>, the logs are
 #           logs/<label>.*, and the script sees MACPILOT_AGENT_NAME=<label>.
 #           One script can appear on several lines under different labels.
-#   script  path of the script to run, relative to the MacPilot directory.
+#   script  path of the script to run, relative to the MacPilot directory:
+#           agents/<name>.sh for your own, examples/<name>.sh for a shipped one.
 #   when    daily HH:MM[,HH:MM]             every day at those times
 #           weekly DAY[,DAY] HH:MM[,HH:MM]  DAY is sun mon tue wed thu fri sat
 #           hourly :MM[,:MM] [H-H]          those minutes of every hour, or
@@ -48,12 +50,12 @@ xml() {
 
 # The lines that describe jobs: no comments, no blank lines.
 entries() {
-  [ -f "$SCHEDULE" ] || die "$SCHEDULE not found"
   grep -v '^[[:space:]]*#' "$SCHEDULE" | grep -v '^[[:space:]]*$' || true
 }
 
 print_labels() {
   seen=" "
+  [ -n "$(entries)" ] || return 0
   while IFS='|' read -r label _; do
     label="$(trim "$label")"
     case "$label" in
@@ -237,6 +239,8 @@ $calendar  <key>StandardOutPath</key>
 </plist>
 EOF
 }
+
+[ -f "$SCHEDULE" ] || die "$SCHEDULE not found. Start from the example: cp config/schedule.example config/schedule"
 
 case "${1:-}" in
   labels) print_labels ;;

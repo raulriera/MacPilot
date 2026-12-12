@@ -36,12 +36,12 @@ Step 1 — Gather context (read these concurrently where possible):
      Look for: failures, timeouts, wasted turns, repeated errors.
   c) Read the 5 most recent reports in reports/ (use: ls -t reports/*.md 2>/dev/null | head -5, then read each).
      Look for: recurring themes, patterns the agents miss, quality issues.
-  d) Read all agent scripts in agents/ and config/schedule to understand current capabilities.
+  d) Read all agent scripts in examples/ and config/schedule.example to understand current capabilities.
 
 Step 2 — Based on goals and observations, make improvements. You may:
   - Edit existing agent scripts (better prompts, tuned parameters)
-  - Create new agent scripts following the pattern in existing agents
-  - Schedule a new agent by adding a line to config/schedule (the format is described at the top of that file)
+  - Create new agent scripts in examples/ following the pattern in existing ones
+  - Schedule a new agent by adding a line to config/schedule.example (the format is described at the top of that file)
   - Edit lib/macpilot.sh if a shared improvement is needed
   - Do NOT edit config/.env or config/goals.md
 
