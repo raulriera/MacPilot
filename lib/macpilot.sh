@@ -157,9 +157,9 @@ sync_repo() {
 #
 # A daily cap (MACPILOT_PING_CAP, default 5) limits notifications across all
 # agents, failures included, so a misbehaving schedule cannot flood the phone.
-# Each one sent adds a line to state/pings-<date>. The first notification over
-# the cap is replaced by a single "cap reached" notice; the rest of the day is
-# silent. Every suppressed notification is written to the agent's log.
+# Each one sent is counted in state/pings-<date> (see Daily count).
+# The first notification over the cap is replaced by a single "cap reached"
+# notice; the rest of the day is silent. Every suppressed notification is written to the agent's log.
 #
 # Inputs are sanitized: newlines stripped (prevents HTTP header injection),
 # quotes/backslashes escaped (prevents AppleScript injection).
@@ -175,9 +175,7 @@ notify() {
 
   # Daily cap
   ping_cap="${MACPILOT_PING_CAP:-5}"
-  ping_file="$MACPILOT_STATE/pings-$(date +%Y-%m-%d)"
-  pings_sent="$(wc -l < "$ping_file" 2>/dev/null || echo 0)"
-  pings_sent=$((pings_sent + 0))
+  pings_sent="$(daily_count pings)"
   if [ "$pings_sent" -ge "$ping_cap" ]; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] Notification suppressed (daily cap $ping_cap): $title: $message" >> "$MACPILOT_LOGS/$AGENT_NAME.log"
     [ "$pings_sent" -eq "$ping_cap" ] || return 0
@@ -185,7 +183,7 @@ notify() {
     message="Daily notification cap ($ping_cap) reached. The rest of today's results are in logs/ only."
     priority="default"
   fi
-  echo "$AGENT_NAME" >> "$ping_file"
+  daily_add pings
 
   # ntfy.sh push notification
   if [ -n "$NTFY_TOPIC" ]; then
@@ -238,6 +236,88 @@ propose() {
     cat
   } > "$_file"
   echo "$_file"
+}
+
+# --- Daily count ---
+# Counts how often something happened today, across all agents and their
+# separate processes. It is what every daily cap is built on (see Notify and
+# Start agent).
+#
+# daily_add NAME counts one more; daily_count NAME prints today's number, 0
+# when there is none. The count is the number of lines in state/NAME-<date>,
+# each holding the name of the agent that added it. It starts again at
+# midnight, and log rotation deletes old files. The sandbox keeps state/
+# read-only for the model, so a model cannot reset a count.
+#
+# Usage: daily_add NAME
+#        daily_count NAME
+
+daily_add() {
+  echo "$AGENT_NAME" >> "$MACPILOT_STATE/$1-$(date +%Y-%m-%d)"
+}
+
+daily_count() {
+  echo $(($(cat "$MACPILOT_STATE/$1-$(date +%Y-%m-%d)" 2>/dev/null | wc -l)))
+}
+
+# --- Start agent ---
+# Lets one agent's shell code start another scheduled job now instead of
+# waiting for its time. start_agent LABEL asks launchd to run the installed
+# job com.macpilot.LABEL, so the job gets exactly the label and variables its
+# line in config/schedule gave it when install.sh last ran. It takes no
+# arguments for the job and does not wait for it: success means launchd
+# accepted the request, not that the job worked. launchd runs one copy of a
+# job at a time and does not queue requests: when the job is already running,
+# start_agent succeeds (and counts) but there is no second run, so a job
+# should look for new work again before it ends.
+#
+# A start is refused, before launchctl is called, when:
+#   - LABEL is not a job in config/schedule, or there is no schedule
+#   - LABEL is the calling agent itself
+#   - LABEL was already started MACPILOT_START_CAP times today (default 10)
+# The cap is what stops agents that start each other in a circle. It counts
+# the starts of each label by all agents together (state/starts-<label>-<date>,
+# see Daily count); runs on the job's own schedule are not counted. A start is
+# counted before launchctl is called, so one that launchd turns down counts
+# too. The cap is read from the calling agent's environment: config/.env for
+# all agents, or the caller's line in config/schedule. 0 refuses every start.
+#
+# Every start, and every refusal with its reason, is a line in the calling
+# agent's log. A refused or failed start returns nonzero, which ends a script
+# running under set -e: add "|| true" when the rest should go on.
+#
+# The STOP file needs no check here. An agent started while it exists exits on
+# its own, as it does on its schedule (see Kill switch).
+#
+# Usage: start_agent LABEL
+
+start_agent() {
+  _log="$MACPILOT_LOGS/$AGENT_NAME.log"
+  _start_cap="${MACPILOT_START_CAP:-10}"
+
+  _scheduled=false
+  for _label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>> "$_log"); do
+    [ "$_label" != "$1" ] || _scheduled=true
+  done
+
+  # The cap test is written so that a cap that is not a number refuses
+  if [ "$_scheduled" = false ]; then
+    _reason="not a job in config/schedule"
+  elif [ "$1" = "$AGENT_NAME" ]; then
+    _reason="an agent cannot start itself"
+  elif ! [ "$(daily_count "starts-$1")" -lt "$_start_cap" ]; then
+    _reason="daily cap of $_start_cap starts reached"
+  elif ! daily_add "starts-$1"; then
+    _reason="could not count the start in state/"
+  elif ! launchctl kickstart "gui/$(id -u)/com.macpilot.$1" >> "$_log" 2>&1; then
+    _reason="launchctl failed (is the job installed? run ./install.sh)"
+  else
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $AGENT_NAME started $1" >> "$_log"
+    return 0
+  fi
+
+  echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $AGENT_NAME did not start '$1': $_reason" | tee -a "$_log" >&2
+  return 1
 }
 
 # --- First bytes ---

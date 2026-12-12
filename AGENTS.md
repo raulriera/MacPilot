@@ -72,7 +72,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does).
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps).
 
 ## Runner
 
@@ -97,6 +97,10 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The sandbox keeps `ledger/` read-only for the model.
 
 A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
+
+## Starting another agent
+
+`start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it; leave data in a file the other agent reads. It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
 
 ## Approval queue
 
@@ -143,6 +147,7 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 | Memory injection, `dream`, ledger, `seen_before` | 13 |
 | `brief`, `checkin` | 14 |
 | `week-ahead` | 15 |
+| `start_agent` | 16 |
 
 ## Releases
 

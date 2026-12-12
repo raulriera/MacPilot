@@ -59,6 +59,8 @@ Re-run `./install.sh` after every change to `config/schedule`; jobs you deleted 
 
 To remove agents, run `./uninstall.sh` — same interactive menu, same `--all` flag.
 
+An agent's script can also start another job on your schedule right away with `start_agent <label>`, for example when a cheap check finds work for a bigger agent. Each job can be started this way at most `MACPILOT_START_CAP` times a day (default 10), so agents cannot keep starting each other.
+
 To pause everything without uninstalling, `touch STOP` in the MacPilot directory; delete the file to resume.
 
 ## Example agents

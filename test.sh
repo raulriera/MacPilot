@@ -1076,6 +1076,97 @@ assert_fail "week-ahead: an unreadable calendar fails" run_example week-ahead.sh
 assert_eq "week-ahead: an unreadable calendar notifies" "1" "$(curl_calls)"
 
 # ============================================================
+# 16. start_agent: one agent starts another scheduled job
+# ============================================================
+echo "--- start_agent ---"
+
+# The fake launchctl records its arguments and then runs the job the way
+# launchd would, as a separate process under its own label, so a circle of
+# agents really goes round. It gives up after 20 calls in case the cap fails.
+sa="$test_tmp/start"
+mkdir -p "$sa/lib" "$sa/config" "$sa/agents" "$sa/bin" "$sa/home"
+cp "$MACPILOT_DIR"/lib/*.sh "$sa/lib/"
+cat > "$sa/bin/launchctl" <<FAKE
+#!/bin/sh
+echo "\$*" >> "$sa/launchctl.log"
+[ ! -e "$sa/launchd-fails" ] || { echo "Could not find service" >&2; exit 113; }
+[ "\$(grep -c '' "$sa/launchctl.log")" -lt 20 ] || exit 1
+MACPILOT_AGENT_NAME="\${2##*/com.macpilot.}" sh "$sa/agents/starter.sh"
+FAKE
+chmod +x "$sa/bin/launchctl"
+# Starts the label it is given. Run by launchd, without one, ping and pong
+# start each other and every other job does nothing.
+cat > "$sa/agents/starter.sh" <<'STARTER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+if [ $# -gt 0 ]; then start_agent "$1"; exit; fi
+case "$AGENT_NAME" in
+  ping) start_agent pong ;;
+  pong) start_agent ping ;;
+esac
+STARTER
+# start_from <caller> <label> [VAR=value ...]
+start_from() {
+  caller="$1"; target="$2"; shift 2
+  env -i HOME="$sa/home" PATH="$sa/bin:/usr/bin:/bin" MACPILOT_NOTIFY=false \
+    MACPILOT_AGENT_NAME="$caller" "$@" sh "$sa/agents/starter.sh" "$target"
+}
+launches() { if [ -f "$sa/launchctl.log" ]; then grep -c '' "$sa/launchctl.log"; else echo 0; fi; }
+reset_starts() { rm -rf "$sa/launchctl.log" "$sa/state" "$sa/logs"; }
+printf '%s\n' \
+  "caller | agents/starter.sh | daily 08:00" \
+  "worker | agents/starter.sh | daily 09:00" \
+  "other  | agents/starter.sh | daily 10:00" \
+  "ping   | agents/starter.sh | daily 11:00" \
+  "pong   | agents/starter.sh | daily 12:00" > "$sa/config/schedule"
+
+reset_starts
+assert_ok "start: a scheduled job is started" start_from caller worker
+assert_eq "start: launchd is asked for that job" "kickstart gui/$(id -u)/com.macpilot.worker" "$(cat "$sa/launchctl.log")"
+assert_eq "start: the caller's log says who started whom" "1" "$(grep -c '\] caller started worker$' "$sa/logs/caller.log")"
+
+# Refused before launchctl is called, with the reason in the caller's log
+reset_starts
+assert_fail "start: an unknown label is refused" start_from caller nope
+assert_eq "start: the refusal is logged" "1" "$(grep -c "caller did not start 'nope': not a job" "$sa/logs/caller.log")"
+assert_fail "start: an empty label is refused" start_from caller ""
+assert_fail "start: two labels in one argument are refused" start_from caller "worker other"
+assert_fail "start: an agent cannot start itself" start_from caller caller
+assert_eq "start: the self-start is logged" "1" "$(grep -c 'cannot start itself' "$sa/logs/caller.log")"
+mv "$sa/config/schedule" "$sa/config/schedule.saved"
+assert_fail "start: refused without config/schedule" start_from caller worker
+assert_eq "start: the missing schedule is logged" "1" "$(grep -c 'config/schedule not found' "$sa/logs/caller.log")"
+mv "$sa/config/schedule.saved" "$sa/config/schedule"
+assert_eq "start: no refusal reached launchctl" "0" "$(launches)"
+
+# The cap: per label, across callers and processes
+reset_starts
+for n in 1 2 3 4 5 6 7 8 9 10; do start_from caller worker >/dev/null 2>&1; done
+assert_eq "start: ten starts a day by default" "10" "$(launches)"
+assert_fail "start: the next one is refused" start_from caller worker
+assert_fail "start: for every caller" start_from ping worker
+assert_eq "start: over the cap, no launchctl call" "10" "$(launches)"
+assert_eq "start: the cap is logged" "1" "$(grep -c 'daily cap of 10 starts reached' "$sa/logs/caller.log")"
+assert_ok "start: another label has its own count" start_from caller other
+assert_ok "start: MACPILOT_START_CAP raises the cap" start_from caller worker MACPILOT_START_CAP=11
+reset_starts
+assert_fail "start: a cap of 0 refuses every start" start_from caller worker MACPILOT_START_CAP=0
+assert_fail "start: a cap that is not a number refuses" start_from caller worker MACPILOT_START_CAP=many
+assert_eq "start: neither reached launchctl" "0" "$(launches)"
+
+# Two agents that start each other stop at the cap
+reset_starts
+start_from pong ping MACPILOT_START_CAP=3 >/dev/null 2>&1 || true
+assert_eq "start: a circle of agents ends" "6" "$(launches)"
+
+# launchd turning the job down is an error, with its message in the log
+reset_starts
+touch "$sa/launchd-fails"
+assert_fail "start: a launchctl failure is returned" start_from caller worker
+assert_eq "start: launchctl's message is logged" "1" "$(grep -c 'Could not find service' "$sa/logs/caller.log")"
+assert_eq "start: no start is claimed" "0" "$(grep -c 'caller started' "$sa/logs/caller.log")"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""
