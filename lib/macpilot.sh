@@ -9,7 +9,7 @@ set -e
 # Sets global paths and the agent name. umask 077 ensures logs, reports, and
 # temp files are only readable by the current user. AGENT_NAME can be
 # overridden via MACPILOT_AGENT_NAME (useful when one script serves multiple
-# plists), otherwise it's derived from the script filename (e.g. "triage-bugs").
+# plists), otherwise it's derived from the script filename (e.g. "triage-github").
 # state/ holds small counters the library keeps between runs (see Notify).
 # memory/ holds the two notes files every prompt starts with, and the two
 # CAP values are their size limits in characters (see Run agent).

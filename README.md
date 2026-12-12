@@ -38,7 +38,6 @@ NTFY_TOPIC=your-topic-name
 PROJECT_DIR=~/Developer/MyApp
 
 # API keys for specific agents
-# BUGSNAG_API_KEY=...
 # GITHUB_TOKEN=...
 ```
 
@@ -68,7 +67,7 @@ To pause everything without uninstalling, `touch STOP` in the MacPilot directory
 |---|---|---|
 | `digest.sh` | Weekly Reddit + Hacker News digest, one report per topic | `DIGEST_TOPICS` |
 | `triage-github.sh` | Groups and ranks a repo's open issues, plans the top one | `GITHUB_REPO`, `gh` signed in |
-| `triage-bugs.sh` | Turns the top BugSnag error into a fix plan against your code | `PROJECT_DIR`, `BUGSNAG_API_KEY`, `BUGSNAG_PROJECT_ID` |
+| `week-ahead.sh` | Family week ahead from your calendars: each day, clashes, what to prepare | `WEEK_AHEAD_ICS` |
 | `test-xcode-project.sh` | Runs your Xcode tests; on failure, writes a fix plan | `PROJECT_DIR` |
 | `improve.sh` | Reads your goals, logs and reports, and proposes changes to your agents in `reports/improve-<date>/` | `config/goals.md` |
 | `brief.sh` | Morning brief: what ran, what failed, what needs a decision; silent on a quiet day | nothing |

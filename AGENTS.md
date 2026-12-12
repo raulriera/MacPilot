@@ -135,6 +135,7 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 | `test-xcode-project` | 12 |
 | Memory injection, `dream` | 13 |
 | `brief`, `checkin` | 14 |
+| `week-ahead` | 15 |
 
 ## Releases
 

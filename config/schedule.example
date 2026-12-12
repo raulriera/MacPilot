@@ -17,7 +17,7 @@
 # installed jobs that are no longer listed here.
 
 test-xcode-project | examples/test-xcode-project.sh | daily 02:00      | PROJECT_DIR=~/Developer/MyApp | TEST_PLAN=AllTargets
-triage-bugs        | examples/triage-bugs.sh        | daily 08:00
+week-ahead         | examples/week-ahead.sh         | weekly sun 18:00
 triage-github      | examples/triage-github.sh      | weekly mon 08:00 | GITHUB_REPO=owner/repo
 digest             | examples/digest.sh             | weekly fri 18:00 | DIGEST_TOPICS=AI LLM,Swift iOS development
 improve            | examples/improve.sh            | weekly sun 04:00

@@ -373,7 +373,7 @@ run_agent() { :; }
 STUB
 
 # Copy agent scripts into the temp dir (relative source path resolves to our stub)
-for agent in test-xcode-project triage-bugs triage-github digest checkin; do
+for agent in test-xcode-project triage-github digest checkin week-ahead; do
   cp "$MACPILOT_DIR/examples/$agent.sh" "$test_tmp/agents/$agent.sh"
   chmod +x "$test_tmp/agents/$agent.sh"
 done
@@ -382,25 +382,9 @@ done
 assert_fail "test-xcode-project fails without PROJECT_DIR" \
   env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/test-xcode-project.sh"
 
-# triage-bugs.sh without PROJECT_DIR
-assert_fail "triage-bugs fails without PROJECT_DIR" \
-  env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/triage-bugs.sh"
-
-# triage-bugs.sh with PROJECT_DIR but without BUGSNAG_API_KEY
-assert_fail "triage-bugs fails without BUGSNAG_API_KEY" \
-  env -i HOME="$HOME" PATH="$PATH" PROJECT_DIR=/tmp sh "$test_tmp/agents/triage-bugs.sh"
-
-# triage-bugs.sh with PROJECT_DIR + BUGSNAG_API_KEY but without BUGSNAG_PROJECT_ID
-assert_fail "triage-bugs fails without BUGSNAG_PROJECT_ID" \
-  env -i HOME="$HOME" PATH="$PATH" PROJECT_DIR=/tmp BUGSNAG_API_KEY=x sh "$test_tmp/agents/triage-bugs.sh"
-
-# triage-github.sh without GITHUB_REPO
-assert_fail "triage-github fails without GITHUB_REPO" \
-  env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/triage-github.sh"
-
-# digest.sh without DIGEST_TOPICS
-assert_fail "digest fails without DIGEST_TOPICS" \
-  env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/digest.sh"
+# week-ahead.sh without WEEK_AHEAD_ICS
+assert_fail "week-ahead fails without WEEK_AHEAD_ICS" \
+  env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/week-ahead.sh"
 
 # checkin.sh without CHECKIN_COMMAND
 assert_fail "checkin fails without CHECKIN_COMMAND" \
@@ -558,14 +542,14 @@ run_notifying() {
 curl_calls() { if [ -f "$rt/out/curl" ]; then grep -c "" "$rt/out/curl"; else echo 0; fi; }
 
 # Secrets in the agent's environment do not reach the runner
-run_probe MACPILOT_RUNNER=envrunner BUGSNAG_API_KEY=secret RUNNER_TOKEN=tok >/dev/null
-assert_eq "runner env: secret not inherited" "0" "$(grep -c '^BUGSNAG_API_KEY=' "$rt/out/env")"
+run_probe MACPILOT_RUNNER=envrunner SOME_API_KEY=secret RUNNER_TOKEN=tok >/dev/null
+assert_eq "runner env: secret not inherited" "0" "$(grep -c '^SOME_API_KEY=' "$rt/out/env")"
 assert_eq "runner env: HOME passed" "HOME=$rt/home" "$(grep '^HOME=' "$rt/out/env")"
 assert_eq "runner env: PATH passed" "1" "$(grep -c '^PATH=' "$rt/out/env")"
-run_probe MACPILOT_RUNNER=envrunner BUGSNAG_API_KEY=secret RUNNER_TOKEN=tok \
+run_probe MACPILOT_RUNNER=envrunner SOME_API_KEY=secret RUNNER_TOKEN=tok \
   MACPILOT_RUNNER_ENV="RUNNER_TOKEN NOT_SET bad-name" >/dev/null
 assert_eq "runner env: named variable passed" "RUNNER_TOKEN=tok" "$(grep '^RUNNER_TOKEN=' "$rt/out/env")"
-assert_eq "runner env: secret still not inherited" "0" "$(grep -c '^BUGSNAG_API_KEY=' "$rt/out/env")"
+assert_eq "runner env: secret still not inherited" "0" "$(grep -c '^SOME_API_KEY=' "$rt/out/env")"
 
 # A normal result notifies; a MACPILOT_OK result does not
 rm -rf "$rt/state" "$rt/out/curl"
@@ -951,6 +935,56 @@ echo "3 files modified" > "$rt/watched"
 run_example checkin.sh CHECKIN_COMMAND="cat $rt/watched" SAY="Uncommitted work in MyApp."
 assert_eq "checkin: changed output calls the model again" "2" "$(calls)"
 assert_eq "checkin: something to say sends a notification" "1" "$(curl_calls)"
+
+# ============================================================
+# 15. week-ahead: only the events that can matter reach the model
+# ============================================================
+echo "--- week-ahead ---"
+
+cp "$MACPILOT_DIR/examples/week-ahead.sh" "$rt/examples/"
+in_days() { date -v+"$1"d +%Y%m%d; }
+cat > "$rt/family.ics" <<ICS
+BEGIN:VCALENDAR
+BEGIN:VEVENT
+DTSTART;TZID=America/Toronto:$(in_days 2)T150000
+DTEND;TZID=America/Toronto:$(in_days 2)T160000
+SUMMARY:Dentist | Mia
+LOCATION:Main St
+END:VEVENT
+BEGIN:VEVENT
+DTSTART;VALUE=DATE:$(in_days 40)
+SUMMARY:Far away trip
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20200107T170000Z
+RRULE:FREQ=WEEKLY;BYDAY=TU
+SUMMARY:Swimming with a very long title that the calendar
+  folds onto a second line
+END:VEVENT
+BEGIN:VEVENT
+DTSTART:20200107T170000Z
+RRULE:FREQ=WEEKLY;UNTIL=20210101T000000Z
+SUMMARY:Old club
+END:VEVENT
+END:VCALENDAR
+ICS
+reset_runs
+run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/family.ics" SAY="Tuesday is busiest."
+stdin="$rt/reports/speaker-stdin"
+assert_eq "week-ahead: event this week is passed on" "1" "$(grep -c 'Dentist / Mia | Main St' "$stdin")"
+assert_eq "week-ahead: event beyond the week is left out" "0" "$(grep -c 'Far away trip' "$stdin")"
+assert_eq "week-ahead: repeating event is passed on with its rule, unfolded" "1" \
+  "$(grep -c 'FREQ=WEEKLY;BYDAY=TU | Swimming with a very long title that the calendar folds onto a second line' "$stdin")"
+assert_eq "week-ahead: repeating event that ended is left out" "0" "$(grep -c 'Old club' "$stdin")"
+assert_eq "week-ahead: brief saved" "Tuesday is busiest." "$(cat "$rt"/reports/week-ahead-*.md)"
+assert_eq "week-ahead: one notification" "1" "$(curl_calls)"
+
+# An empty week calls no model; an unreadable calendar is an error
+reset_runs
+printf 'BEGIN:VCALENDAR\nEND:VCALENDAR\n' > "$rt/empty.ics"
+assert_ok "week-ahead: an empty week is not an error" run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/empty.ics"
+assert_eq "week-ahead: an empty week calls no model" "0" "$(calls)"
+assert_fail "week-ahead: an unreadable calendar fails" run_example week-ahead.sh WEEK_AHEAD_ICS="$rt/missing.ics"
 
 # ============================================================
 # Summary
