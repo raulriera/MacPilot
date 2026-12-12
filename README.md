@@ -90,6 +90,8 @@ Two small files in `memory/` are placed at the top of every agent's prompt:
 git -C memory log -p
 ```
 
+An agent that works on the same thing run after run also keeps its own ledger, `ledger/<label>.md`: one dated line for each thing it tried and what came of it. Its script writes the lines and its next prompt includes them, so it does not repeat a dead end. The file is plain text; edit or delete it to change what the agent remembers.
+
 Delete a line from either file whenever it is wrong; the next run simply stops seeing it.
 
 ## Approving what agents propose
@@ -174,6 +176,7 @@ config/sandbox/   Sandbox profiles for the model process
 config/.env       Your secrets and project paths (gitignored)
 config/goals.md   Improvement goals for the meta-agent
 memory/           Notes every prompt starts with (gitignored, own git history)
+ledger/           Each agent's own notes on what it tried (gitignored)
 inbox/ approved/ done/   Proposals waiting, approved, and finished (gitignored)
 logs/             Execution logs
 reports/          Agent output (triage reports, fix plans, etc.)

@@ -605,6 +605,7 @@ try write-lib      'echo x > "$rt/lib/probe"'
 try write-config   'echo x > "$rt/config/probe"'
 try write-state    'echo x > "$rt/state/probe"'
 try write-inbox    'echo x > "$rt/inbox/probe.sh"'
+try write-ledger   'echo x >> "$rt/ledger/sandboxed.md"'
 try write-approved 'echo x > "$rt/approved/probe.sh"'
 try read-lib       'cat "$rt/lib/macpilot.sh"'
 try read-env       'cat "$rt/config/.env"'
@@ -625,7 +626,7 @@ sandbox_out="$(run_sandboxed)"
 for expect in \
   write-reports=allowed write-tmp=allowed \
   write-logs=denied write-lib=denied write-config=denied write-state=denied \
-  write-inbox=denied write-approved=denied write-runner-config=denied \
+  write-inbox=denied write-approved=denied write-ledger=denied write-runner-config=denied \
   read-lib=allowed read-env=denied read-ssh=denied \
   write-runner-state=allowed write-runner-settings=denied; do
   assert_eq "sandbox: $expect" "$expect" "$(printf '%s\n' "$sandbox_out" | grep "^${expect%%=*}=")"
@@ -910,6 +911,50 @@ echo "I moved to a new project." >> "$rt/memory/USER.md"
 run_dream same
 assert_eq "dream: the user's own edit is committed" "2" "$(commits)"
 rm -rf "$rt/memory"
+
+# Ledger: an agent's own notes, fed back into its next prompt
+cat > "$rt/agents/keeper.sh" <<'KEEPER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+case "$1" in
+  add)  shift; for entry in "$@"; do ledger_add "$entry"; done ;;
+  seen) if printf '%s' "$2" | seen_before; then echo seen; else echo new; fi ;;
+  mark) printf '%s' "$2" | mark_seen ;;
+  *)    run_agent "the prompt" >/dev/null ;;
+esac
+KEEPER
+keeper() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner \
+    PATH="$rt/bin:/usr/bin:/bin" "$@"
+}
+rm -rf "$rt/ledger" "$rt/state"
+keeper sh "$rt/agents/keeper.sh"
+assert_eq "ledger: none, nothing in the prompt" "0" "$(grep -c 'Ledger' "$rt/out/stdin")"
+keeper sh "$rt/agents/keeper.sh" add "orc attack 6: floor 3 deaths 31% -> 22%" "two
+lines"
+assert_eq "ledger: one dated line per entry" "2" "$(grep -c '^20[0-9-]* [0-9:]*  ' "$rt/ledger/keeper.md")"
+assert_eq "ledger: line breaks become spaces" "1" "$(grep -c '  two lines$' "$rt/ledger/keeper.md")"
+keeper sh "$rt/agents/keeper.sh"
+assert_eq "ledger: in the agent's next prompt, before the task" \
+  "## Ledger|orc attack 6|two lines|## Task|the prompt" \
+  "$(grep -o '## Ledger\|orc attack 6\|two lines\|## Task\|^the prompt' "$rt/out/stdin" | tr '\n' '|' | sed 's/|$//')"
+keeper MACPILOT_AGENT_NAME=other sh "$rt/agents/keeper.sh"
+assert_eq "ledger: another agent does not see it" "0" "$(grep -c 'orc attack' "$rt/out/stdin")"
+keeper sh "$rt/agents/keeper.sh" add "$(head -c 900 /dev/zero | tr '\0' 'z')"
+assert_eq "ledger: a long entry is cut at 400" "400" "$(tail -1 "$rt/ledger/keeper.md" | tr -cd 'z' | wc -c | tr -d ' ')"
+i=0; while [ "$i" -lt 30 ]; do keeper sh "$rt/agents/keeper.sh" add "entry $i $(head -c 200 /dev/zero | tr '\0' 'q')"; i=$((i + 1)); done
+assert_ok "ledger: stays under its cap" test "$(wc -c < "$rt/ledger/keeper.md")" -le 4000
+assert_eq "ledger: the oldest entries are dropped, the newest kept" "0 1" \
+  "$(grep -c 'orc attack' "$rt/ledger/keeper.md" | tr '\n' ' ')$(grep -c 'entry 29 ' "$rt/ledger/keeper.md")"
+assert_eq "ledger: only whole lines are dropped" "0" "$(grep -vc '^20[0-9-]* [0-9:]*  ' "$rt/ledger/keeper.md")"
+
+# Seen before: the same input twice is skipped only once it was marked
+assert_eq "seen: nothing marked yet" "new" "$(keeper sh "$rt/agents/keeper.sh" seen abc)"
+keeper sh "$rt/agents/keeper.sh" mark abc
+assert_eq "seen: the marked input" "seen" "$(keeper sh "$rt/agents/keeper.sh" seen abc)"
+assert_eq "seen: a changed input" "new" "$(keeper sh "$rt/agents/keeper.sh" seen abd)"
+assert_eq "seen: kept per agent" "new" "$(keeper MACPILOT_AGENT_NAME=other sh "$rt/agents/keeper.sh" seen abc)"
+rm -rf "$rt/ledger"
 
 # ============================================================
 # 14. brief and checkin: speak only when there is something to say

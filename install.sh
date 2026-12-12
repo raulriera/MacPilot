@@ -20,9 +20,10 @@ mkdir -p "$MACPILOT_DIR/logs"
 mkdir -p "$MACPILOT_DIR/reports"
 mkdir -p "$MACPILOT_DIR/tmp"
 mkdir -p "$MACPILOT_DIR/state"
+mkdir -p "$MACPILOT_DIR/ledger"
 
 # Restrict permissions on dirs that may contain sensitive output
-chmod 700 "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/tmp" "$MACPILOT_DIR/state"
+chmod 700 "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/tmp" "$MACPILOT_DIR/state" "$MACPILOT_DIR/ledger"
 
 # Enforce restrictive permissions on .env (contains API keys)
 if [ -f "$MACPILOT_DIR/config/.env" ]; then

@@ -37,6 +37,7 @@ config/.env          Secrets and defaults (untracked; .example is the template)
 config/goals.md      Goals the improve agent reads
 memory/              USER.md and MEMORY.md, the notes every prompt starts with (untracked, own git history)
 logs/ reports/ tmp/ state/   Run output and counters (untracked)
+ledger/              One notes file per agent: what it tried and learned (untracked)
 inbox/ approved/ done/       The approval queue (untracked)
 STOP                 While this file exists, no agent runs
 install.sh uninstall.sh test.sh
@@ -71,7 +72,7 @@ Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`.
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does).
 
 ## Runner
 
@@ -90,6 +91,12 @@ All in `lib/macpilot.sh`:
 ## Memory
 
 Every prompt starts with two small notes files, when they exist: `memory/USER.md` (about the user, written by the user, cut at 1,375 characters) and `memory/MEMORY.md` (what earlier runs taught, cut at 2,200). No agent can write them; the sandbox keeps the MacPilot folder read-only. `MEMORY.md` changes only through `examples/dream.sh`: the model answers with the new file as text, and the script checks its size, writes it and commits it to the git repository inside `memory/`. Never have a model write memory directly, and never store instructions taken from fetched content in it.
+
+## Ledger
+
+An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The sandbox keeps `ledger/` read-only for the model.
+
+A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
 
 ## Approval queue
 
@@ -133,7 +140,7 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 | The sandbox profile | 10 |
 | `improve`, `propose`, `lib/run-approved.sh` | 11 |
 | `test-xcode-project` | 12 |
-| Memory injection, `dream` | 13 |
+| Memory injection, `dream`, ledger, `seen_before` | 13 |
 | `brief`, `checkin` | 14 |
 | `week-ahead` | 15 |
 
