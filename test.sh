@@ -305,6 +305,89 @@ assert_fail "digest fails without DIGEST_TOPICS" \
   env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/digest.sh"
 
 # ============================================================
+# 8. Runner selection
+# ============================================================
+echo "--- Runner selection ---"
+
+# Run the real library against fake runner commands that record their
+# arguments and stdin, to check what run_agent hands each runner.
+rt="$test_tmp/runner"
+mkdir -p "$rt/lib" "$rt/agents" "$rt/bin" "$rt/home" "$rt/out"
+cp "$MACPILOT_DIR/lib/macpilot.sh" "$rt/lib/macpilot.sh"
+
+cat > "$rt/agents/probe.sh" <<'PROBE'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+run_agent "the prompt" --model opus --max-turns 7 --timeout 30 --allowedTools "Read Write"
+PROBE
+
+for name in claude acpx opencode myrunner; do
+  cat > "$rt/bin/$name" <<FAKE
+#!/bin/sh
+printf '%s\n' "\$@" > "$rt/out/argv"
+cat > "$rt/out/stdin"
+case "$name" in
+  claude) echo '{"result":"answer from claude","num_turns":3}' ;;
+  *)      echo "answer from $name" ;;
+esac
+FAKE
+  chmod +x "$rt/bin/$name"
+done
+
+# The fake bin comes first; the Homebrew dirs are listed so the library
+# does not prepend them ahead of it.
+run_probe() {
+  env -i HOME="$rt/home" MACPILOT_NOTIFY=false \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/agents/probe.sh" 2>/dev/null
+}
+argv() { tr '\n' ' ' < "$rt/out/argv" | sed 's/ $//'; }
+
+# Default runner is claude: JSON output is parsed, flags are passed through
+out="$(run_probe)"
+assert_eq "claude runner: result parsed from JSON" "answer from claude" "$out"
+assert_eq "claude runner: prompt on stdin" "the prompt" "$(cat "$rt/out/stdin")"
+case "$(argv)" in
+  "-p --output-format json --model opus --max-turns 7 --no-session-persistence --append-system-prompt "*" --allowedTools Read Write") r=ok ;;
+  *) r="$(argv)" ;;
+esac
+assert_eq "claude runner: arguments" "ok" "$r"
+assert_eq "claude runner: turns logged" "1" "$(grep -c 'OK (turns: 3/7)' "$rt/logs/probe.log")"
+
+# MACPILOT_MODEL wins over the agent's --model
+run_probe MACPILOT_MODEL=haiku >/dev/null
+case "$(argv)" in *"--model haiku "*) r=ok ;; *) r="$(argv)" ;; esac
+assert_eq "claude runner: MACPILOT_MODEL overrides --model" "ok" "$r"
+
+# acpx: agent word, model, limits and tools as a comma list
+out="$(run_probe MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex MACPILOT_MODEL=gpt-x)"
+assert_eq "acpx runner: plain text result" "answer from acpx" "$out"
+assert_eq "acpx runner: arguments" \
+  "--format quiet --approve-all --timeout 30 --max-turns 7 --model gpt-x --allowed-tools Read,Write codex exec" "$(argv)"
+assert_eq "acpx runner: prompt on stdin, after the system prompt" "the prompt" "$(tail -1 "$rt/out/stdin")"
+assert_eq "acpx runner: system prompt prepended" "1" "$(head -1 "$rt/out/stdin" | grep -c '^You are MacPilot')"
+
+# acpx defaults: claude agent, no model flag (the agent's --model is a claude alias)
+run_probe MACPILOT_RUNNER=acpx >/dev/null
+assert_eq "acpx runner: defaults" \
+  "--format quiet --approve-all --timeout 30 --max-turns 7 --allowed-tools Read,Write claude exec" "$(argv)"
+
+# opencode: prompt as the last argument
+out="$(run_probe MACPILOT_RUNNER=opencode MACPILOT_MODEL=ollama/llama3)"
+assert_eq "opencode runner: plain text result" "answer from opencode" "$out"
+assert_eq "opencode runner: arguments" "run --auto -m ollama/llama3" "$(sed -n 1,4p "$rt/out/argv" | tr '\n' ' ' | sed 's/ $//')"
+assert_eq "opencode runner: prompt is the last argument" "the prompt" "$(tail -1 "$rt/out/argv")"
+
+# Any other command line: split on spaces, prompt on stdin
+out="$(run_probe MACPILOT_RUNNER="myrunner run local-model")"
+assert_eq "custom runner: plain text result" "answer from myrunner" "$out"
+assert_eq "custom runner: arguments" "run local-model" "$(argv)"
+assert_eq "custom runner: prompt on stdin" "the prompt" "$(tail -1 "$rt/out/stdin")"
+
+# A runner that is not installed fails before anything runs
+assert_fail "missing runner fails" run_probe MACPILOT_RUNNER=no-such-runner
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""

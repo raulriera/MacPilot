@@ -9,7 +9,7 @@ A collection of shell scripts that run Claude Code CLI on a schedule via launchd
 ## Project Goals
 
 - Run Claude agents on a schedule (daily, hourly, whatever)
-- Zero dependencies beyond `claude` CLI and `jq`
+- Zero dependencies beyond a runner CLI (`claude` by default) and `jq`
 - Each agent is a standalone script — easy to read, edit, copy
 - Secrets and project paths live in one `.env` file, never hardcoded
 - Every run is logged with timestamp and result
@@ -110,14 +110,13 @@ The `.env` file provides defaults. Variables already set in the environment (via
 
 `lib/macpilot.sh` handles the boring parts every agent needs:
 
-- **Find claude** — checks `~/.local/bin/claude`, `/usr/local/bin/claude`, `/opt/homebrew/bin/claude`
 - **Load .env** — sources `config/.env` to inject API keys and defaults (skips vars already set, expands `~` to `$HOME`)
-- **Set up PATH** — prepends Homebrew and Xcode tool directories so launchd jobs find everything
+- **Set up PATH** — prepends `~/.local/bin`, Homebrew and Xcode tool directories so launchd jobs find everything, including the runner
 - **Agent name** — uses `MACPILOT_AGENT_NAME` if set, otherwise derives from script filename
 - **Clear nesting vars** — unsets `CLAUDECODE` / `CLAUDE_CODE_ENTRYPOINT` so agents can be tested from within Claude Code
 - **Sync repo** — `sync_repo` fetches origin, checks out the default branch, and pulls with `--ff-only`. Fails if the working tree is dirty. Project-scoped agents call this after `cd "$PROJECT_DIR"` to stay up to date with the remote.
-- **Call claude** — runs `claude -p "..." --output-format json --no-session-persistence` with sensible defaults and a timeout
-- **Parse output** — pipes through `jq` to extract the text response
+- **Call the runner** — builds the command from `MACPILOT_RUNNER` (see Runner), pipes the prompt to it on stdin, with sensible defaults and a timeout
+- **Parse output** — the runner's stdout is the result; the `claude` runner's JSON goes through `jq` to extract the text response
 - **Log** — appends timestamped results to the agent's log file
 - **Notify** — sends push notification via ntfy.sh (if `NTFY_TOPIC` is set) and attempts osascript locally
 
@@ -125,11 +124,31 @@ Agents source this library and call `run_agent "prompt"` with optional flag over
 
 Every section in `lib/macpilot.sh` has a doc comment block (between the `# --- Section ---` header and the code) that explains what it does, why, and any non-obvious behavior. When you modify a section, update its doc comment to reflect the change. When you add a new section, include a doc comment following the same pattern.
 
+### Runner
+
+The model CLI is a variable, so no vendor is required. Set these in `config/.env`, a plist, or inline:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MACPILOT_RUNNER` | `claude` | `claude`, `acpx`, `opencode`, or any command line that reads a prompt on stdin and prints the answer (e.g. `ollama run llama3`) |
+| `MACPILOT_AGENT` | `claude` | The agent `acpx` drives (`codex`, `opencode`, `goose`, `gemini`, ...). acpx only |
+| `MACPILOT_MODEL` | runner's default | Model id in the runner's own format. Overrides an agent's `--model` |
+
+```sh
+MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./agents/digest.sh
+```
+
+`run_agent` flags reach each runner as far as it supports them: `claude` gets all of them; `acpx` gets the model, `--max-turns` and `--allowed-tools` (which it forwards only to adapters that support them); `opencode` gets the model; any other command gets only the prompt. `--timeout` always applies, because the shell enforces it. `acpx` runs with `--approve-all` and `opencode` with `--auto`, since nobody can answer a permission prompt, so on those runners a tool allowlist is not a boundary. Until model runs are sandboxed, use them only for agents like `digest`, where the model needs no tools, secrets or network.
+
+An agent that should work with every runner asks the model for text only and does the fetching and file writing in shell, as `agents/digest.sh` does.
+
 ### Claude CLI flags
+
+These apply to the `claude` runner.
 
 | Flag | Default | Purpose |
 |---|---|---|
-| `-p "prompt"` | (required) | Non-interactive mode |
+| `-p` | always | Non-interactive mode (prompt on stdin) |
 | `--output-format json` | always | Structured output for `jq` parsing |
 | `--model sonnet` | sonnet | Model selection (sonnet, opus, haiku) |
 | `--max-turns 10` | 10 | Limit agentic turns |
@@ -303,7 +322,7 @@ Manual run: `lib/rotate-logs.sh [days]`
 
 | Tool | Purpose | Install |
 |---|---|---|
-| `claude` | Claude Code CLI | Already installed |
+| `claude` | Default runner (replace via `MACPILOT_RUNNER`) | Already installed |
 | `jq` | JSON parsing | `brew install jq` |
 | `curl` | ntfy.sh notifications | Built into macOS |
 | `osascript` | Local notifications (fallback) | Built into macOS |
@@ -348,7 +367,7 @@ Reads `config/goals.md`, recent logs, and reports, then proposes improvements to
 
 ### Weekly Reddit + HN digest (Friday 6 PM)
 
-Fetches top posts from Reddit and Hacker News for each topic, then writes a digest report per topic.
+Fetches top posts from Reddit and Hacker News for each topic in shell, hands them to the model in the prompt, and saves the model's answer as that topic's report. The model uses no tools, so it runs on any runner.
 
 ```sh
 DIGEST_TOPICS="AI LLM,Swift iOS development" ./agents/digest.sh

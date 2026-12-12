@@ -88,7 +88,7 @@ Agents can be tested from inside a Claude Code session — the library clears ne
 ```
 agents/           Shell scripts — one per agent type
 plists/           launchd plists — one per project/schedule
-lib/macpilot.sh   Shared library (find claude, load env, run, parse, log, notify)
+lib/macpilot.sh   Shared library (load env, pick runner, run, parse, log, notify)
 lib/rotate-logs.sh  Log/report cleanup
 config/.env       Your secrets and project paths (gitignored)
 config/goals.md   Improvement goals for the meta-agent
