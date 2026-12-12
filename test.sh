@@ -218,6 +218,9 @@ for label in nightly weekly checkin pulse twice poll polled; do
   assert_ok "plutil -lint $label" plutil -lint "$sd/out.plist"
 done
 assert_fail "unknown label fails" sched plist nope
+assert_eq "check: a good job prints nothing" "" "$(sched check nightly)"
+assert_ok "check: a good job succeeds" sched check nightly
+assert_fail "check: an unknown label fails" sched check nope
 
 # Mistakes in the file are errors, not silently skipped jobs
 for bad in \
@@ -1353,7 +1356,8 @@ assert_eq "ask: nothing waiting calls no model" "0" "$(prompts)"
 reset_drops
 touch "$dr/busy"
 drop ask "$(now_iso)" "first"; run_dropped || true
-sleep 1
+# As if it had been filed earlier: requests are taken in name order
+mv "$dr"/requests/ask/*.txt "$dr/requests/ask/1-first.txt"
 drop ask "$(now_iso)" "second"; run_dropped || true
 assert_eq "drop: requests wait while the agent is busy" "2" "$(waiting)"
 run_ask || true
@@ -1773,7 +1777,7 @@ assert_eq "triage: a new issue calls the model again" "2" "$(calls)"
 
 # An answer without a report, even with one from earlier in the day, is not done
 echo '[{"number":3,"title":"Leak"}]' > "$srv/issues"
-sleep 1
+touch -t 202001010000 "$rt"/reports/*.md
 assert_fail "triage: no report written is a failure" triage SAY="no report"
 triage
 assert_eq "triage: tried again after a run that wrote no report" "4" "$(calls)"

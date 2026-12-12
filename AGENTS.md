@@ -166,7 +166,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 
 ## Testing
 
-`./test.sh` runs in a few seconds with no model, no launchctl and no network: it uses fake runners, a fake `launchctl` and the real `sandbox-exec`. Extend the section that matches the change:
+`./test.sh` runs in about half a minute with no model, no launchctl and no network: it uses fake runners, a fake `launchctl` and the real `sandbox-exec`. Extend the section that matches the change:
 
 | Change | Section |
 |---|---|

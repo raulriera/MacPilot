@@ -41,6 +41,12 @@
 # Usage:
 #   lib/schedule.sh labels          # print every label, one per line
 #   lib/schedule.sh plist <label>   # print the launchd plist for one label
+#   lib/schedule.sh check <label>   # succeed when plist would, printing nothing
+#
+# check is what agents use to ask "is this a job?" (is_scheduled in
+# lib/macpilot.sh), often several times a run, so reading the file starts as
+# few other programs as it can: the file is filtered once, and trimming and
+# number handling are done by the shell itself.
 #
 # Any mistake in the file (unknown label, bad time, missing script, duplicate
 # label) is an error on stderr and a nonzero exit, with nothing on stdout.
@@ -56,7 +62,8 @@ die() {
 }
 
 trim() {
-  printf '%s' "$1" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//'
+  _t="${1#"${1%%[![:space:]]*}"}"
+  printf '%s' "${_t%"${_t##*[![:space:]]}"}"
 }
 
 xml() {
@@ -72,14 +79,9 @@ expand_home() {
   esac
 }
 
-# The lines that describe jobs: no comments, no blank lines.
-entries() {
-  grep -v '^[[:space:]]*#' "$SCHEDULE" | grep -v '^[[:space:]]*$' || true
-}
-
 print_labels() {
   seen=" "
-  [ -n "$(entries)" ] || return 0
+  [ -n "$ENTRIES" ] || return 0
   while IFS='|' read -r label _; do
     label="$(trim "$label")"
     case "$label" in
@@ -89,15 +91,15 @@ print_labels() {
     seen="$seen$label "
     echo "$label"
   done <<EOF
-$(entries)
+$ENTRIES
 EOF
 }
 
 # number <text> <min> <max> <what> — prints the number without leading zeros
 number() {
-  n="$(printf '%s' "$1" | sed 's/^0*//')"
-  n="${n:-0}"
   case "$1" in ""|*[!0-9]*) die "bad $4: '$1'" ;; esac
+  n="${1#"${1%%[!0]*}"}"
+  n="${n:-0}"
   if [ "$n" -lt "$2" ] || [ "$n" -gt "$3" ]; then
     die "$4 out of range: $1"
   fi
@@ -234,7 +236,9 @@ parse_environment() {
   done
 }
 
-print_plist() {
+# Finds the job and checks its whole line. Fills $script, $environment and
+# what parse_when fills.
+load_job() {
   wanted="$1"
   print_labels >/dev/null
 
@@ -246,7 +250,7 @@ print_plist() {
     when="$(trim "$when")"
     break
   done <<EOF
-$(entries)
+$ENTRIES
 EOF
   "$found" || die "no such label: $wanted"
 
@@ -254,6 +258,10 @@ EOF
   [ -f "$MACPILOT_DIR/$script" ] || die "$wanted: script not found: $script"
   parse_when "$when"
   parse_environment "$variables"
+}
+
+print_plist() {
+  load_job "$1"
 
   if [ "$calendar_count" -gt 1 ]; then
     calendar="  <array>
@@ -300,11 +308,18 @@ EOF
 
 [ -f "$SCHEDULE" ] || die "$SCHEDULE not found. Start from the example: cp config/schedule.example config/schedule"
 
+# The lines that describe jobs: no comments, no blank lines. Read once.
+ENTRIES="$(grep -Ev '^[[:space:]]*(#|$)' "$SCHEDULE" || true)"
+
 case "${1:-}" in
   labels) print_labels ;;
   plist)
     [ -n "${2:-}" ] || die "usage: schedule.sh plist <label>"
     print_plist "$2"
     ;;
-  *) die "usage: schedule.sh labels | plist <label>" ;;
+  check)
+    [ -n "${2:-}" ] || die "usage: schedule.sh check <label>"
+    load_job "$2"
+    ;;
+  *) die "usage: schedule.sh labels | plist <label> | check <label>" ;;
 esac

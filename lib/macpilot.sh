@@ -335,14 +335,14 @@ take_request() {
 
 # --- Is scheduled ---
 # Succeeds when LABEL is a job in config/schedule. lib/schedule.sh reads the
-# file, by making that job's plist and throwing it away: it fails for a label
+# file (its check, which is plist without the output): it fails for a label
 # that is not there, for a missing schedule, for a mistake in any label and
 # for a mistake in the job's own line. Its message goes to the agent's log.
 #
 # Usage: is_scheduled LABEL
 
 is_scheduled() {
-  "$MACPILOT_DIR/lib/schedule.sh" plist "$1" >/dev/null 2>> "$MACPILOT_LOGS/$AGENT_NAME.log"
+  "$MACPILOT_DIR/lib/schedule.sh" check "$1" 2>> "$MACPILOT_LOGS/$AGENT_NAME.log"
 }
 
 # --- Start agent ---
