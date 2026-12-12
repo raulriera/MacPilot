@@ -4,7 +4,7 @@ Scheduled autonomous Claude agents for macOS, powered by launchd and shell scrip
 
 ## What This Is
 
-A collection of shell scripts that run Claude Code CLI on a schedule via launchd. No app, no framework, no compilation. Each agent is a `.sh` file paired with one or more `.plist` files that tell macOS when to run it.
+A collection of shell scripts that run a model CLI (Claude Code by default, see Runner) on a schedule via launchd. No app, no framework, no compilation. Each agent is a `.sh` file paired with one or more `.plist` files that tell macOS when to run it.
 
 ## Project Goals
 
@@ -193,8 +193,8 @@ MacPilot/
     improve.sh         # Self-improving meta-agent (proposes changes on a branch)
     digest.sh          # Weekly Reddit + HN digest per topic
   plists/              # One .plist per project/schedule
-    com.macpilot.example.plist
     com.macpilot.triage-bugs.plist
+    com.macpilot.triage-github.plist
     com.macpilot.test-xcode-project.plist
     com.macpilot.rotate-logs.plist
     com.macpilot.improve.plist
@@ -254,7 +254,7 @@ Run `./test.sh` before every push. When adding or modifying agents, library code
 
 - **New agent** — add an env var guard test (section 7) that verifies it exits nonzero without its required env vars
 - **New plist** — automatically covered by syntax/placeholder checks (sections 2 and 5)
-- **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, etc.)
+- **Changes to `lib/macpilot.sh`** — add or update tests for the affected parsing/logic (section 6 for .env, section 3 for selection, section 8 for how `run_agent` builds each runner's command, etc.)
 - **Changes to `install.sh` / `uninstall.sh`** — update selection or substitution tests as needed (sections 3-5)
 
 ## Adding a New Agent
@@ -313,9 +313,9 @@ Manual run: `lib/rotate-logs.sh [days]`
 
 - **No secrets or paths in scripts** — everything goes through `config/.env` (gitignored, `chmod 600`) or plist `EnvironmentVariables`
 - **No network exposure** — no servers, no ports, no listeners
-- **Claude CLI handles auth** — no tokens stored by MacPilot
-- **`--max-turns` on every invocation** — prevents runaway agents
-- **`--timeout` on every invocation** — kills hanging processes (default 5 minutes)
+- **The runner handles auth** — no model tokens stored by MacPilot
+- **`--timeout` on every invocation** — the shell kills hanging processes on any runner (default 5 minutes)
+- **`--max-turns` where the runner supports it** — always on `claude`, on `acpx` only for adapters that honor it, never on `opencode` or custom commands; there the timeout is the only limit
 - **Logs are local** — no telemetry, no external reporting
 
 ## Dependencies
@@ -385,6 +385,6 @@ gh release create v0.X.Y --generate-notes
 
 ## References
 
-- [Claude Code CLI Reference](https://docs.anthropic.com/en/docs/claude-code/cli-usage)
+- [Claude Code CLI Reference](https://code.claude.com/docs/en/cli-reference)
 - [launchd.plist man page](x-man-page://5/launchd.plist)
 - [launchctl man page](x-man-page://1/launchctl)

@@ -12,7 +12,7 @@ Each agent is a `.sh` file with a prompt and a `.plist` that tells macOS when to
 
 ## Requirements
 
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code/cli-usage) (`claude`)
+- [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) (`claude`)
 - [jq](https://jqlang.github.io/jq/) (`brew install jq`)
 - macOS (uses launchd for scheduling)
 
