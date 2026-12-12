@@ -163,20 +163,25 @@ MacPilot runs on a dedicated Mac with auto-login and no one at the screen. Set `
 ## Project structure
 
 ```
-examples/         Example agents and their prompts (skills/<name>/SKILL.md)
-agents/           Your own agents and prompts, same shape (gitignored)
-AGENTS.md         Conventions for anyone, or any agent, changing the code
-config/schedule   Every scheduled job — one line per project/schedule (gitignored)
-lib/macpilot.sh   Shared library (load env, pick runner, run, parse, log, notify)
-lib/schedule.sh   Turns config/schedule into launchd plists
-lib/rotate-logs.sh  Log/report cleanup
-config/sandbox/   Sandbox profiles for the model process
-config/.env       Your secrets and project paths (gitignored)
-config/goals.md   Improvement goals for the meta-agent
-memory/           Notes every prompt starts with (gitignored, own git history)
-inbox/ approved/ done/   Proposals waiting, approved, and finished (gitignored)
-logs/             Execution logs
-reports/          Agent output (triage reports, fix plans, etc.)
+examples/               Example agents and their prompts (skills/<name>/SKILL.md)
+agents/                 Your own agents and prompts, same shape (gitignored)
+lib/
+├── macpilot.sh         Shared library (load env, pick runner, run, parse, log, notify)
+├── schedule.sh         Turns config/schedule into launchd plists
+├── rotate-logs.sh      Log/report cleanup
+└── run-approved.sh     Runs the proposals you moved to approved/
+config/
+├── schedule            Every scheduled job — one line per project/schedule (gitignored)
+├── sandbox/            Sandbox profiles for the model process
+├── .env                Your secrets and project paths (gitignored)
+└── goals.md            Improvement goals for the meta-agent
+memory/                 Notes every prompt starts with (gitignored, own git history)
+inbox/                  Proposals waiting (gitignored)
+approved/               Proposals approved (gitignored)
+done/                   Proposals finished (gitignored)
+logs/                   Execution logs
+reports/                Agent output (triage reports, fix plans, etc.)
+AGENTS.md               Conventions for anyone, or any agent, changing the code
 ```
 
 ## License
