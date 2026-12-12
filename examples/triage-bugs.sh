@@ -57,22 +57,10 @@ fi
 printf '{"top_error": %s, "latest_event": %s}\n' \
   "${top_error:-null}" "${latest_event:-null}" > "$bugsnag_file"
 
-run_agent "Fetch the top unresolved error from BugSnag and write a fix plan.
-
-The BugSnag data has already been fetched and saved to $bugsnag_file. Read that file to get the error data (JSON with top_error and latest_event fields).
-
-Step 1 — Read $bugsnag_file to load the BugSnag error and event data.
-
-Step 2 — Read the relevant source files in this project to understand the context.
-
-Step 3 — Write a fix plan to $MACPILOT_REPORTS/bugsnag-$(date +%Y%m%d).md with:
-  - Error class and message
-  - Stack trace summary
-  - Affected source files
-  - Root cause analysis
-  - Step-by-step fix instructions
-
-IMPORTANT: After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work." \
+run_agent "Data file: $bugsnag_file
+Project folder: $(pwd)
+Report path: $MACPILOT_REPORTS/bugsnag-$(date +%Y%m%d).md" \
+  --skill triage-bugs \
   --max-turns 10 \
   --sandbox default \
   --allowedTools "Read Write Glob Grep"

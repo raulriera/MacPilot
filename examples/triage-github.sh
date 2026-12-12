@@ -32,24 +32,10 @@ if [ "$(jq 'length' "$issues_file" 2>/dev/null || echo 0)" -eq 0 ]; then
   exit 0
 fi
 
-run_agent "Triage all open issues in the GitHub repo $GITHUB_REPO.
-
-The issues have already been fetched and saved to $issues_file. Read that file to get the issue data (JSON array with number, title, body, labels, createdAt, author).
-
-Step 1 — Read $issues_file to load all open issues.
-
-Step 2 — Analyze every issue:
-  - Group duplicates together (note which ones are dupes of which)
-  - Flag issues that are non-actionable, stale, or too vague
-  - Rank the remaining issues by severity and impact
-
-Step 3 — Write a triage report to $MACPILOT_REPORTS/github-$(date +%Y%m%d).md with:
-  - Issues recommended to close (duplicates, non-actionable) with reasons
-  - The single top-priority issue: number, title, and why it matters
-  - Root cause analysis of the top issue (if enough context exists)
-  - Step-by-step plan to address it
-
-IMPORTANT: After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work." \
+run_agent "Repository: $GITHUB_REPO
+Issues file: $issues_file
+Report path: $MACPILOT_REPORTS/github-$(date +%Y%m%d).md" \
+  --skill triage-github \
   --max-turns 10 \
   --sandbox default \
   --allowedTools "Read Write"

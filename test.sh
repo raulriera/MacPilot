@@ -86,6 +86,17 @@ check_schedule() {
 check_schedule "config/schedule.example" "$MACPILOT_DIR/config/schedule.example"
 [ -f "$MACPILOT_DIR/config/schedule" ] && check_schedule "config/schedule" "$MACPILOT_DIR/config/schedule"
 
+# Every example agent that names a skill has that SKILL.md, with a name
+# and a description in its front matter
+for script in "$MACPILOT_DIR"/examples/*.sh; do
+  skill="$(sed -n 's/.*--skill \([A-Za-z0-9_-]*\).*/\1/p' "$script" | head -1)"
+  [ -n "$skill" ] || continue
+  skill_file="$MACPILOT_DIR/examples/skills/$skill/SKILL.md"
+  assert_ok "$(basename "$script") has skill $skill" test -f "$skill_file"
+  assert_eq "skill $skill: front matter names it" "name: $skill" "$(sed -n '2p' "$skill_file")"
+  assert_ok "skill $skill: has a description" grep -q '^description: .' "$skill_file"
+done
+
 # ============================================================
 # 3. Selection logic (is_selected)
 # ============================================================
@@ -474,6 +485,38 @@ assert_eq "custom runner: prompt on stdin" "the prompt" "$(tail -1 "$rt/out/stdi
 # A runner that is not installed fails before anything runs
 assert_fail "missing runner fails" run_probe MACPILOT_RUNNER=no-such-runner
 
+# --skill: the SKILL.md next to the script, without its front matter, goes
+# in front of the run's inputs
+mkdir -p "$rt/agents/skills/greet"
+cat > "$rt/agents/skills/greet/SKILL.md" <<'SKILL'
+---
+name: greet
+description: Greets.
+---
+
+# Greet
+
+Say hello to the person named in Inputs.
+SKILL
+cat > "$rt/agents/skilled.sh" <<'PROBE'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+run_agent "${PROBE_INPUTS-Name: Ada}" --skill "${PROBE_SKILL:-greet}"
+PROBE
+run_skilled() {
+  env -i HOME="$rt/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/agents/skilled.sh" 2>/dev/null
+}
+run_skilled >/dev/null
+assert_eq "skill: instructions, then inputs" \
+  "# Greet||Say hello to the person named in Inputs.||## Inputs for this run||Name: Ada" \
+  "$(sed '1,/^$/d' "$rt/out/stdin" | tr '\n' '|' | sed 's/|$//')"
+assert_eq "skill: front matter left out" "0" "$(grep -c '^description:' "$rt/out/stdin")"
+run_skilled PROBE_INPUTS= >/dev/null
+assert_eq "skill: no inputs, no Inputs heading" "0" "$(grep -c 'Inputs for this run' "$rt/out/stdin")"
+assert_fail "skill: a missing skill fails" run_skilled PROBE_SKILL=nope
+
 # ============================================================
 # 9. Safety: clean runner environment, quiet result, ping cap, STOP
 # ============================================================
@@ -609,6 +652,7 @@ echo "--- improve ---"
 
 mkdir -p "$rt/examples" "$rt/agents"
 cp "$MACPILOT_DIR/examples/improve.sh" "$rt/examples/improve.sh"
+cp -R "$MACPILOT_DIR/examples/skills" "$rt/examples/skills"
 cp "$MACPILOT_DIR/lib/schedule.sh" "$rt/lib/schedule.sh"
 printf '#!/bin/sh\necho mine\n' > "$rt/agents/mine.sh"
 echo "mine | agents/mine.sh | daily 08:00" > "$rt/config/schedule"

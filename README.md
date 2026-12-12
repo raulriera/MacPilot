@@ -6,13 +6,13 @@
  |_|  |_|\__,_|\___|_|   |_|_|\___/ \__|
 ```
 
-Scheduled autonomous Claude agents for macOS. Shell scripts + launchd, nothing else.
+Scheduled autonomous agents for macOS. Shell scripts + launchd, nothing else. Runs Claude Code by default, or any other model CLI.
 
-Each agent is a `.sh` file with a prompt and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, git branches — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes to your agents in a folder for you to review and apply.
+Each agent is a `.sh` file, a prompt in a `SKILL.md` file, and a line in `config/schedule` that says when to run it. Agents produce local artifacts — log files, reports, proposals — and send you a push notification when done. You review the results and decide what to publish. It even improves itself — a meta-agent reads your goals and recent logs, then proposes changes to your agents in a folder for you to review and apply.
 
 ## Requirements
 
-- [Claude Code CLI](https://code.claude.com/docs/en/cli-reference) (`claude`)
+- A model CLI: [Claude Code](https://code.claude.com/docs/en/cli-reference) (`claude`) by default; see [Choosing a runner](#choosing-a-runner)
 - [jq](https://jqlang.github.io/jq/) (`brew install jq`)
 - macOS (uses launchd for scheduling)
 
@@ -62,6 +62,43 @@ To remove agents, run `./uninstall.sh` — same interactive menu, same `--all` f
 
 To pause everything without uninstalling, `touch STOP` in the MacPilot directory; delete the file to resume.
 
+## Example agents
+
+| Example | What it does | Needs |
+|---|---|---|
+| `digest.sh` | Weekly Reddit + Hacker News digest, one report per topic | `DIGEST_TOPICS` |
+| `triage-github.sh` | Groups and ranks a repo's open issues, plans the top one | `GITHUB_REPO`, `gh` signed in |
+| `triage-bugs.sh` | Turns the top BugSnag error into a fix plan against your code | `PROJECT_DIR`, `BUGSNAG_API_KEY`, `BUGSNAG_PROJECT_ID` |
+| `test-xcode-project.sh` | Runs your Xcode tests; on failure, writes a fix plan | `PROJECT_DIR` |
+| `improve.sh` | Reads your goals, logs and reports, and proposes changes to your agents in `reports/improve-<date>/` | `config/goals.md` |
+| `example.sh` | One-line starter to check your setup | nothing |
+
+Each script lists its variables at the top. Its prompt is in `examples/skills/<name>/SKILL.md`.
+
+## Choosing a runner
+
+The model CLI is one variable, set in `config/.env`, on a schedule line, or inline:
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `MACPILOT_RUNNER` | `claude` | `claude`, `acpx`, `opencode`, or any command that reads a prompt on stdin and prints the answer (e.g. `ollama run llama3`) |
+| `MACPILOT_AGENT` | `claude` | The agent `acpx` drives (`codex`, `opencode`, `goose`, `gemini`, ...) |
+| `MACPILOT_MODEL` | runner's default | Model id in the runner's own format |
+| `MACPILOT_RUNNER_ENV` | empty | Names of variables the runner may see, e.g. `CLAUDE_CODE_OAUTH_TOKEN` on a headless Mac |
+
+```sh
+MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./examples/digest.sh
+```
+
+## Safety
+
+- **Local only.** Agents never open issues, PRs or comments. They write files; you decide what to publish.
+- **Sandboxed model.** The model runs under macOS's built-in `sandbox-exec`: it can write only to temp folders, its own state, `reports/` and `tmp/`, and cannot read `config/.env` or folders like `~/.ssh`. The profile is `config/sandbox/default.sb`. It does not filter the network.
+- **No secrets in the model process.** Your `.env` is used by the agent's shell code; the model starts with a clean environment.
+- **Kill switch.** `touch STOP` pauses every agent.
+- **Notification cap.** At most `MACPILOT_PING_CAP` notifications a day (default 5). An agent with nothing to report stays silent.
+- **Limits.** Every run has a timeout; turn limits apply where the runner supports them.
+
 ## Notifications
 
 If `NTFY_TOPIC` is set in your `.env`, agents send push notifications via [ntfy.sh](https://ntfy.sh). Install the ntfy app on your phone or subscribe from your main machine. Failures are sent with high priority.
@@ -76,7 +113,7 @@ Open Claude Code in the MacPilot directory and describe what you want:
 
 > "Create an agent that summarizes the git log from the past week and runs every Monday at 9 AM"
 
-Claude has the full project context via CLAUDE.md and will create the script in `agents/`, add its schedule line, and wire everything up. Run `./install.sh` to activate it.
+Any coding agent can read the conventions in `AGENTS.md` (`CLAUDE.md` links to it) and will create the script and its `SKILL.md` in `agents/`, add its schedule line, and wire everything up. Run `./install.sh` to activate it.
 
 ## Running manually
 
@@ -88,13 +125,18 @@ Claude has the full project context via CLAUDE.md and will create the script in 
 PROJECT_DIR=~/Developer/OtherApp ./examples/test-xcode-project.sh
 ```
 
-Agents can be tested from inside a Claude Code session — the library clears nesting env vars automatically.
+Agents can be tested from inside a Claude Code session — the model runner starts with a clean environment.
+
+## Headless Mac
+
+MacPilot runs on a dedicated Mac with auto-login and no one at the screen. Set `NTFY_TOPIC` so notifications reach your phone. launchd gives jobs a minimal `PATH`, so the library adds `~/.local/bin`, Homebrew and Xcode's tools. Logs, reports and counters older than 30 days are deleted weekly by the `rotate-logs` schedule line (`MACPILOT_LOG_RETENTION_DAYS` changes that).
 
 ## Project structure
 
 ```
-examples/         Example agents that ship with MacPilot
-agents/           Your own agents (gitignored)
+examples/         Example agents and their prompts (skills/<name>/SKILL.md)
+agents/           Your own agents and prompts, same shape (gitignored)
+AGENTS.md         Conventions for anyone, or any agent, changing the code
 config/schedule   Every scheduled job — one line per project/schedule (gitignored)
 lib/macpilot.sh   Shared library (load env, pick runner, run, parse, log, notify)
 lib/schedule.sh   Turns config/schedule into launchd plists
