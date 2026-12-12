@@ -247,7 +247,9 @@ propose() {
 # when there is none. The count is the number of lines in state/NAME-<date>,
 # each holding the name of the agent that added it. It starts again at
 # midnight, and log rotation deletes old files. The sandbox keeps state/
-# read-only for the model, so a model cannot reset a count.
+# read-only for the model, so a model cannot reset a count. Nothing locks the
+# file between reading and adding: agents that reach a cap at the same moment
+# can each pass it once, and every one of them is counted.
 #
 # Usage: daily_add NAME
 #        daily_count NAME
@@ -258,6 +260,18 @@ daily_add() {
 
 daily_count() {
   echo $(($(cat "$MACPILOT_STATE/$1-$(date +%Y-%m-%d)" 2>/dev/null | wc -l)))
+}
+
+# --- Is scheduled ---
+# Succeeds when LABEL is a job in config/schedule. lib/schedule.sh reads the
+# file, by making that job's plist and throwing it away: it fails for a label
+# that is not there, for a missing schedule, for a mistake in any label and
+# for a mistake in the job's own line. Its message goes to the agent's log.
+#
+# Usage: is_scheduled LABEL
+
+is_scheduled() {
+  "$MACPILOT_DIR/lib/schedule.sh" plist "$1" >/dev/null 2>> "$MACPILOT_LOGS/$AGENT_NAME.log"
 }
 
 # --- Start agent ---
@@ -272,7 +286,7 @@ daily_count() {
 # should look for new work again before it ends.
 #
 # A start is refused, before launchctl is called, when:
-#   - LABEL is not a job in config/schedule, or there is no schedule
+#   - LABEL is not a job in config/schedule (see Is scheduled)
 #   - LABEL is the calling agent itself
 #   - LABEL was already started MACPILOT_START_CAP times today (default 10)
 # The cap is what stops agents that start each other in a circle. It counts
@@ -295,13 +309,8 @@ start_agent() {
   _log="$MACPILOT_LOGS/$AGENT_NAME.log"
   _start_cap="${MACPILOT_START_CAP:-10}"
 
-  _scheduled=false
-  for _label in $("$MACPILOT_DIR/lib/schedule.sh" labels 2>> "$_log"); do
-    [ "$_label" != "$1" ] || _scheduled=true
-  done
-
   # The cap test is written so that a cap that is not a number refuses
-  if [ "$_scheduled" = false ]; then
+  if ! is_scheduled "$1"; then
     _reason="not a job in config/schedule"
   elif [ "$1" = "$AGENT_NAME" ]; then
     _reason="an agent cannot start itself"

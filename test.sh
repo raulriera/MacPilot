@@ -1099,6 +1099,7 @@ chmod +x "$sa/bin/launchctl"
 cat > "$sa/agents/starter.sh" <<'STARTER'
 #!/bin/sh
 . "$(dirname "$0")/../lib/macpilot.sh"
+IFS="${CALLER_IFS-$IFS}"
 if [ $# -gt 0 ]; then start_agent "$1"; exit; fi
 case "$AGENT_NAME" in
   ping) start_agent pong ;;
@@ -1133,7 +1134,11 @@ assert_fail "start: an empty label is refused" start_from caller ""
 assert_fail "start: two labels in one argument are refused" start_from caller "worker other"
 assert_fail "start: an agent cannot start itself" start_from caller caller
 assert_eq "start: the self-start is logged" "1" "$(grep -c 'cannot start itself' "$sa/logs/caller.log")"
-mv "$sa/config/schedule" "$sa/config/schedule.saved"
+cp "$sa/config/schedule" "$sa/config/schedule.saved"
+echo "bad label | agents/starter.sh | daily 13:00" >> "$sa/config/schedule"
+assert_fail "start: refused when a later line of config/schedule is broken" start_from caller worker
+assert_eq "start: the broken line is logged" "1" "$(grep -c "bad label: 'bad label'" "$sa/logs/caller.log")"
+rm "$sa/config/schedule"
 assert_fail "start: refused without config/schedule" start_from caller worker
 assert_eq "start: the missing schedule is logged" "1" "$(grep -c 'config/schedule not found' "$sa/logs/caller.log")"
 mv "$sa/config/schedule.saved" "$sa/config/schedule"
@@ -1145,6 +1150,7 @@ for n in 1 2 3 4 5 6 7 8 9 10; do start_from caller worker >/dev/null 2>&1; done
 assert_eq "start: ten starts a day by default" "10" "$(launches)"
 assert_fail "start: the next one is refused" start_from caller worker
 assert_fail "start: for every caller" start_from ping worker
+assert_eq "start: the other caller was refused by the same cap" "1" "$(grep -c 'daily cap of 10 starts reached' "$sa/logs/ping.log")"
 assert_eq "start: over the cap, no launchctl call" "10" "$(launches)"
 assert_eq "start: the cap is logged" "1" "$(grep -c 'daily cap of 10 starts reached' "$sa/logs/caller.log")"
 assert_ok "start: another label has its own count" start_from caller other
@@ -1153,6 +1159,16 @@ reset_starts
 assert_fail "start: a cap of 0 refuses every start" start_from caller worker MACPILOT_START_CAP=0
 assert_fail "start: a cap that is not a number refuses" start_from caller worker MACPILOT_START_CAP=many
 assert_eq "start: neither reached launchctl" "0" "$(launches)"
+
+# A start that cannot be counted is refused (a folder sits where the counter goes)
+reset_starts
+mkdir -p "$sa/state/starts-worker-$(date +%Y-%m-%d)"
+assert_fail "start: refused when it cannot be counted" start_from caller worker
+assert_eq "start: and launchctl is not called" "0" "$(launches)"
+
+# A caller may be in the middle of splitting a list on commas
+reset_starts
+assert_ok "start: works whatever the caller's IFS is" start_from caller worker CALLER_IFS=,
 
 # Two agents that start each other stop at the cap
 reset_starts
