@@ -14,8 +14,9 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
   | `examples/*.sh`, `examples/skills/` | `agents/*.sh`, `agents/skills/` |
   | `config/schedule.example` | `config/schedule` |
   | `config/.env.example` | `config/.env` |
+  | | `memory/USER.md`, `memory/MEMORY.md` |
 
-- **Off-limits.** Never modify `config/.env`. Never modify `examples/example.sh` (the starter template) or add a schedule line for it. Change `agents/` and `config/schedule` only when the user asks. Adding documented variables to `config/.env.example` is fine.
+- **Off-limits.** Never modify `config/.env` or anything in `memory/`. Never modify `examples/example.sh` (the starter template) or add a schedule line for it. Change `agents/` and `config/schedule` only when the user asks. Adding documented variables to `config/.env.example` is fine.
 - **Secrets stay in shell.** Keys live in `config/.env` and are used by the agent's shell code. The model process never gets them.
 - **Update the doc comment** of any library section you change, and add one to any section you add.
 - **Run `./test.sh` before every push**, and extend it with the change (see Testing).
@@ -32,6 +33,7 @@ config/schedule      Every scheduled job, one line each (untracked; .example is 
 config/sandbox/      sandbox-exec profiles for the model process
 config/.env          Secrets and defaults (untracked; .example is the template)
 config/goals.md      Goals the improve agent reads
+memory/              USER.md and MEMORY.md, the notes every prompt starts with (untracked, own git history)
 logs/ reports/ tmp/ state/   Run output and counters (untracked)
 STOP                 While this file exists, no agent runs
 install.sh uninstall.sh test.sh
@@ -82,6 +84,10 @@ All in `lib/macpilot.sh`:
 - **Quiet result** — an empty result, or one starting with `MACPILOT_OK`, sends no notification.
 - **Ping cap** — at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents.
 
+## Memory
+
+Every prompt starts with two small notes files, when they exist: `memory/USER.md` (about the user, written by the user, cut at 1,375 characters) and `memory/MEMORY.md` (what earlier runs taught, cut at 2,200). No agent can write them; the sandbox keeps the MacPilot folder read-only. `MEMORY.md` changes only through `examples/dream.sh`: the model answers with the new file as text, and the script checks its size, writes it and commits it to the git repository inside `memory/`. Never have a model write memory directly, and never store instructions taken from fetched content in it.
+
 ## Adding an agent
 
 1. Write `agents/<name>.sh` (the user's) or `examples/<name>.sh` (ships). Document its variables at the top, between the shebang and the library line, each marked `Required` or `Optional` with its default. Prefer optional with a default (`${VAR:-default}`); guard with `exit 1` only on what it cannot work without.
@@ -115,6 +121,7 @@ All in `lib/macpilot.sh`:
 | The sandbox profile | 10 |
 | `improve` | 11 |
 | `test-xcode-project` | 12 |
+| Memory injection, `dream` | 13 |
 
 ## Releases
 

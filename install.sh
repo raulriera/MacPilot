@@ -29,8 +29,9 @@ if [ -f "$MACPILOT_DIR/config/.env" ]; then
   chmod 600 "$MACPILOT_DIR/config/.env"
 fi
 
-# agents/ holds your own agents (git ignores it); examples/ ships with MacPilot
-mkdir -p "$MACPILOT_DIR/agents"
+# agents/ and memory/ are yours (git ignores them); examples/ ships with MacPilot
+mkdir -p "$MACPILOT_DIR/agents" "$MACPILOT_DIR/memory"
+chmod 700 "$MACPILOT_DIR/memory"
 
 # Make agent and library scripts executable
 for script in "$MACPILOT_DIR"/agents/*.sh "$MACPILOT_DIR"/examples/*.sh; do

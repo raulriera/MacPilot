@@ -21,4 +21,5 @@ triage-bugs        | examples/triage-bugs.sh        | daily 08:00
 triage-github      | examples/triage-github.sh      | weekly mon 08:00 | GITHUB_REPO=owner/repo
 digest             | examples/digest.sh             | weekly fri 18:00 | DIGEST_TOPICS=AI LLM,Swift iOS development
 improve            | examples/improve.sh            | weekly sun 04:00
+dream              | examples/dream.sh              | weekly sun 05:00
 rotate-logs        | lib/rotate-logs.sh             | weekly sun 03:00

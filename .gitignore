@@ -5,6 +5,7 @@ logs/
 reports/
 tmp/
 state/
+memory/
 STOP
 .DS_Store
 *.profraw

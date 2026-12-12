@@ -71,9 +71,25 @@ To pause everything without uninstalling, `touch STOP` in the MacPilot directory
 | `triage-bugs.sh` | Turns the top BugSnag error into a fix plan against your code | `PROJECT_DIR`, `BUGSNAG_API_KEY`, `BUGSNAG_PROJECT_ID` |
 | `test-xcode-project.sh` | Runs your Xcode tests; on failure, writes a fix plan | `PROJECT_DIR` |
 | `improve.sh` | Reads your goals, logs and reports, and proposes changes to your agents in `reports/improve-<date>/` | `config/goals.md` |
+| `dream.sh` | Distils the week's logs and reports into the shared memory file | nothing |
 | `example.sh` | One-line starter to check your setup | nothing |
 
 Each script lists its variables at the top. Its prompt is in `examples/skills/<name>/SKILL.md`.
+
+## Memory
+
+Two small files in `memory/` are placed at the top of every agent's prompt:
+
+- **`memory/USER.md`** is yours. Write a few lines about yourself and your projects ("I build iOS apps in Swift. Keep reports short."). Agents read it and never change it. Up to 1,375 characters are used.
+- **`memory/MEMORY.md`** is what the agents have learned, such as a failure that keeps recurring and its cause. Only the weekly `dream` agent updates it, and it stays under 2,200 characters.
+
+`memory/` is ignored by MacPilot's git and keeps its own history instead, so you can read every change to it:
+
+```sh
+git -C memory log -p
+```
+
+Delete a line from either file whenever it is wrong; the next run simply stops seeing it.
 
 ## Choosing a runner
 
@@ -144,6 +160,7 @@ lib/rotate-logs.sh  Log/report cleanup
 config/sandbox/   Sandbox profiles for the model process
 config/.env       Your secrets and project paths (gitignored)
 config/goals.md   Improvement goals for the meta-agent
+memory/           Notes every prompt starts with (gitignored, own git history)
 logs/             Execution logs
 reports/          Agent output (triage reports, fix plans, etc.)
 ```

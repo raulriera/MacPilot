@@ -770,6 +770,74 @@ assert_eq "xcode red: model ran sandboxed" "1" "$(tail -5 "$rt/logs/test-xcode-p
 rm -f "$rt/xcode-fails"
 
 # ============================================================
+# 13. Memory: injected into every prompt, changed only by dream
+# ============================================================
+echo "--- Memory ---"
+
+# No memory files: the prompt is untouched
+rm -rf "$rt/memory"
+run_probe MACPILOT_RUNNER=myrunner >/dev/null
+assert_eq "memory: none, no notes in the prompt" "0" "$(grep -c 'background notes' "$rt/out/stdin")"
+
+# Both files: notes first, then the task
+mkdir -p "$rt/memory"
+echo "Prefers short reports." > "$rt/memory/USER.md"
+echo "- digest: Reddit returns 403." > "$rt/memory/MEMORY.md"
+run_probe MACPILOT_RUNNER=myrunner >/dev/null
+assert_eq "memory: user notes, memory, then the task" \
+  "## About the user|Prefers short reports.|## Memory from earlier runs|- digest: Reddit returns 403.|## Task|the prompt" \
+  "$(grep -v '^$' "$rt/out/stdin" | sed '1,2d' | tr '\n' '|' | sed 's/|$//')"
+
+# An oversized file is cut at its cap, not passed whole
+head -c 5000 /dev/zero | tr '\0' 'x' > "$rt/memory/MEMORY.md"
+run_probe MACPILOT_RUNNER=myrunner >/dev/null
+assert_eq "memory: cut at 2200 characters" "2200" "$(grep -o 'xxxxxxxxxxx*' "$rt/out/stdin" | head -1 | tr -d '\n' | wc -c | tr -d ' ')"
+
+# dream: the model's answer becomes MEMORY.md, as a commit
+cp "$MACPILOT_DIR/examples/dream.sh" "$rt/examples/dream.sh"
+rm -rf "$rt/examples/skills"; cp -R "$MACPILOT_DIR/examples/skills" "$rt/examples/skills"
+cat > "$rt/bin/dreamer" <<'FAKE'
+#!/bin/sh
+cat > /dev/null
+case "$DREAM_MODE" in
+  update) printf '## digest\n- Reddit returns 403; use Hacker News only.\n' ;;
+  long)   head -c 3000 /dev/zero | tr '\0' 'y' ;;
+  same)   echo "MACPILOT_OK" ;;
+esac
+FAKE
+chmod +x "$rt/bin/dreamer"
+run_dream() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=dreamer \
+    MACPILOT_RUNNER_ENV=DREAM_MODE DREAM_MODE="$1" \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    sh "$rt/examples/dream.sh" >/dev/null 2>&1
+}
+commits() { git -C "$rt/memory" rev-list --count HEAD 2>/dev/null || echo 0; }
+
+rm -rf "$rt/memory" "$rt/logs" "$rt/reports"; mkdir -p "$rt/memory" "$rt/logs" "$rt/reports"
+echo "About me." > "$rt/memory/USER.md"
+assert_ok "dream: nothing to read is not an error" run_dream update
+assert_eq "dream: nothing to read, no memory written" "no" "$([ -e "$rt/memory/MEMORY.md" ] && echo yes || echo no)"
+
+echo "[2026-12-11 18:00:00] FAILED (exit 22)" > "$rt/logs/digest.log"
+assert_ok "dream: update succeeds" run_dream update
+assert_eq "dream: memory written" "1" "$(grep -c 'Hacker News only' "$rt/memory/MEMORY.md")"
+assert_eq "dream: one commit" "1" "$(commits)"
+assert_eq "dream: USER.md left as the user wrote it" "About me." "$(cat "$rt/memory/USER.md")"
+
+before="$(cat "$rt/memory/MEMORY.md")"
+assert_fail "dream: an answer over the cap is rejected" run_dream long
+assert_eq "dream: memory unchanged after a rejected answer" "$before" "$(cat "$rt/memory/MEMORY.md")"
+assert_ok "dream: MACPILOT_OK is not an error" run_dream same
+assert_eq "dream: memory unchanged after MACPILOT_OK" "$before" "$(cat "$rt/memory/MEMORY.md")"
+assert_eq "dream: no new commit without a change" "1" "$(commits)"
+
+echo "I moved to a new project." >> "$rt/memory/USER.md"
+run_dream same
+assert_eq "dream: the user's own edit is committed" "2" "$(commits)"
+rm -rf "$rt/memory"
+
+# ============================================================
 # Summary
 # ============================================================
 echo ""
