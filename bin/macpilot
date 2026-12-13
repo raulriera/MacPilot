@@ -29,6 +29,10 @@
 # command (AGENTS.md) is what covers that.
 #
 # The banner is the one in README.md, read from there.
+#
+# At a terminal the output is coloured, all of it through paint (see Paint in
+# lib/macpilot.sh): green is fine, yellow is worth a look, red needs doing,
+# dim is detail. Piped or redirected it is the same text with no colour.
 
 # Called through a link (ln -s .../bin/macpilot ~/.local/bin/): start again
 # from the real file, because the library finds MacPilot from $0.
@@ -50,7 +54,56 @@ die() {
 }
 
 banner() {
-  awk '/^```/ { n++; next } n == 1 { print } n > 1 { exit }' "$MACPILOT_DIR/README.md" 2>/dev/null || true
+  paint cyan "$(awk '/^```/ { n++; next } n == 1 { print } n > 1 { exit }' "$MACPILOT_DIR/README.md" 2>/dev/null || true)"
+  echo ""
+}
+
+# heading TEXT — the title of a part of the output
+heading() {
+  echo "$(paint bold "$1")"
+}
+
+# paint_result TEXT — a job's last result, coloured by what it says
+paint_result() {
+  case "$1" in
+    FAILED*)              paint red "$1" ;;
+    *"(not installed)"|held*) paint yellow "$1" ;;
+    ok*)                  paint green "$1" ;;
+    *)                    paint dim "$1" ;;
+  esac
+}
+
+# paint_count NUMBER — a count of things waiting: yellow when there are any
+paint_count() {
+  if [ "$1" -gt 0 ]; then paint yellow "$1"; else paint dim "$1"; fi
+}
+
+# paint_log — a log on stdin: the time of each line dim, and the lines that
+# record a result in that result's colour
+paint_log() {
+  if [ "$MACPILOT_COLOR" != true ]; then
+    cat
+    return 0
+  fi
+  awk -v e="$(printf '\033')" '
+    /^\[[0-9-]+ [0-9:]+\] FAILED/    { print e "[31m" $0 e "[0m"; next }
+    /^\[[0-9-]+ [0-9:]+\] OK/        { print e "[32m" $0 e "[0m"; next }
+    /^\[[0-9-]+ [0-9:]+\] STOP file/ { print e "[33m" $0 e "[0m"; next }
+    /^\[[0-9-]+ [0-9:]+\]/           { print e "[2m" substr($0, 1, 21) e "[0m" substr($0, 22); next }
+    { print }'
+}
+
+# paint_page — a page of markdown on stdin: headings bold, code blocks dim
+paint_page() {
+  if [ "$MACPILOT_COLOR" != true ]; then
+    cat
+    return 0
+  fi
+  awk -v e="$(printf '\033')" '
+    /^```/       { code = !code; print e "[2m" $0 e "[0m"; next }
+    code         { print e "[2m" $0 e "[0m"; next }
+    /^#/         { print e "[1m" $0 e "[0m"; next }
+    { print }'
 }
 
 # count_files FOLDER PATTERN — how many files match, 0 when there are none
@@ -102,8 +155,8 @@ last_run() {
 # show_log LABEL KIND LINES TITLE — the end of one of the job's log files
 show_log() {
   [ -s "$MACPILOT_LOGS/$1.$2" ] || return 0
-  echo "--- $4 (logs/$1.$2) ---"
-  tail -n "$3" "$MACPILOT_LOGS/$1.$2"
+  heading "--- $4 (logs/$1.$2) ---"
+  tail -n "$3" "$MACPILOT_LOGS/$1.$2" | paint_log
   echo ""
   shown=true
 }
@@ -111,28 +164,29 @@ show_log() {
 status() {
   banner
   echo ""
-  if [ -e "$MACPILOT_DIR/STOP" ]; then _stop="ON, no agent runs (macpilot resume)"; else _stop="off"; fi
-  echo "STOP: $_stop      notifications today: $(daily_count pings) of ${MACPILOT_PING_CAP:-5}"
+  if [ -e "$MACPILOT_DIR/STOP" ]; then _stop="$(paint red "ON, no agent runs (macpilot resume)")"; else _stop="$(paint green off)"; fi
+  echo "$(paint bold STOP:) $_stop      $(paint bold "notifications today:") $(daily_count pings) of ${MACPILOT_PING_CAP:-5}"
   echo ""
 
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
     echo "No config/schedule yet. Start with: cp config/schedule.example config/schedule"
   else
     _jobs="$(schedule jobs)" || exit 1
-    printf '%-18s %-26s %-17s %s\n' JOB WHEN "LAST RUN" RESULT
+    heading "$(printf '%-18s %-26s %-17s %s' JOB WHEN "LAST RUN" RESULT)"
     printf '%s\n' "$_jobs" | while IFS='|' read -r _label _script _when; do
       [ -n "$_label" ] || continue
       _last="$(last_run "$_label")"
       _result="${_last#*|}"
       [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _result="$_result (not installed)"
-      printf '%-18s %-26s %-17s %s\n' "$_label" "$_when" "${_last%%|*}" "$_result"
+      # Padded before it is painted, so the colour codes do not shift the columns
+      echo "$(paint cyan "$(printf '%-18s' "$_label")") $(printf '%-26s' "$_when") $(paint dim "$(printf '%-17s' "${_last%%|*}")") $(paint_result "$_result")"
     done
   fi
 
   echo ""
-  echo "Proposals waiting: $(count_files "$MACPILOT_INBOX" '*.sh')   (macpilot inbox)"
-  echo "Approved, not run yet: $(count_files "$MACPILOT_APPROVED" '*.sh')"
-  echo "Requests waiting: $(count_files "$MACPILOT_REQUESTS" '*.txt')"
+  echo "Proposals waiting: $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")   $(paint dim "(macpilot inbox)")"
+  echo "Approved, not run yet: $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")"
+  echo "Requests waiting: $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
 }
 
 inbox() {
@@ -141,14 +195,16 @@ inbox() {
     [ -f "$_file" ] || continue
     _any=true
     # Line 2 says who proposed it and when, line 3 what it does
-    printf '%s\n    %s\n    %s\n' "$(basename "$_file" .sh)" \
-      "$(sed -n '3s/^# //p' "$_file")" "$(sed -n '2s/^# MacPilot proposal //p' "$_file")"
+    printf '%s\n    %s\n    %s\n' "$(paint cyan "$(basename "$_file" .sh)")" \
+      "$(sed -n '3s/^# //p' "$_file")" "$(paint dim "$(sed -n '2s/^# MacPilot proposal //p' "$_file")")"
   done
   if [ "$_any" = true ]; then
     echo ""
-    echo "macpilot show NAME, then macpilot approve NAME or macpilot reject NAME"
+    paint dim "macpilot show NAME, then macpilot approve NAME or macpilot reject NAME"
+    echo ""
   else
-    echo "Nothing is waiting."
+    paint dim "Nothing is waiting."
+    echo ""
   fi
 }
 
@@ -158,7 +214,7 @@ approve() {
   [ ! -e "$MACPILOT_APPROVED/$(basename "$_file")" ] ||
     die "a proposal of that name is already approved and has not run yet: run lib/run-approved.sh first"
   mv "$_file" "$MACPILOT_APPROVED/"
-  echo "Approved $(basename "$_file" .sh)."
+  echo "$(paint green Approved) $(basename "$_file" .sh)."
   if schedule jobs 2>/dev/null | grep -q '|lib/run-approved.sh|'; then
     echo "It runs the next time the approved job does. To run it now: lib/run-approved.sh"
   else
@@ -169,7 +225,7 @@ approve() {
 reject() {
   _file="$(proposal "${1:-}")" || exit 1
   mv "$_file" "$MACPILOT_DONE/$(date +%Y%m%d-%H%M%S)-$(basename "$_file").rejected"
-  echo "Rejected $(basename "$_file" .sh). It was not run, and is kept in done/ until log rotation."
+  echo "$(paint yellow Rejected) $(basename "$_file" .sh). It was not run, and is kept in done/ until log rotation."
 }
 
 new_agent() {
@@ -237,12 +293,12 @@ SKILL
 # doing and makes the command fail.
 
 fixes=0
-ok()   { echo "  ok    $*"; }
-note() { echo "  note  $*"; }
-fix()  { echo "  FIX   $*"; fixes=$((fixes + 1)); }
+ok()   { echo "  $(paint green ok)    $*"; }
+note() { echo "  $(paint yellow note)  $*"; }
+fix()  { echo "  $(paint red FIX)   $*"; fixes=$((fixes + 1)); }
 
 doctor() {
-  echo "Setup"
+  heading "Setup"
   if [ -f "$MACPILOT_ENV" ]; then
     case "$(stat -f '%Lp' "$MACPILOT_ENV")" in
       600) ok "config/.env exists and only you can read it" ;;
@@ -267,7 +323,7 @@ doctor() {
   [ -s "$MACPILOT_MEMORY/USER.md" ] || note "no memory/USER.md: a few lines about you make every agent's answers fit better"
   [ ! -e "$MACPILOT_DIR/STOP" ] || note "STOP exists: no agent runs until macpilot resume"
 
-  echo "Schedule"
+  heading "Schedule"
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
     fix "no config/schedule: cp config/schedule.example config/schedule, edit it, then ./install.sh"
   elif ! _labels="$(schedule labels 2>&1)"; then
@@ -289,28 +345,31 @@ doctor() {
   fi
 
   if [ -n "${DROP_FOLDER:-}" ]; then
-    echo "Drop folder"
+    heading "Drop folder"
     if ls "$DROP_FOLDER" >/dev/null 2>&1; then ok "the folder can be read"; else fix "DROP_FOLDER is missing or macOS does not let this read it (see Drop folder in README.md)"; fi
     if is_hex64 "$DROP_SECRET"; then ok "DROP_SECRET has the right shape"; else fix "DROP_SECRET must be 64 lowercase hex characters: openssl rand -hex 32"; fi
     if [ -n "${DROP_ALLOW:-}" ]; then ok "a file may start: $DROP_ALLOW"; else note "DROP_ALLOW is empty: no file can start anything"; fi
   fi
 
   echo ""
-  if [ "$fixes" -eq 0 ]; then echo "Nothing to fix."; else echo "$fixes to fix."; return 1; fi
+  if [ "$fixes" -eq 0 ]; then echo "$(paint green "Nothing to fix.")"; else echo "$(paint red "$fixes to fix.")"; return 1; fi
 }
 
 help() {
   if [ -z "${1:-}" ]; then
     banner
     echo ""
-    sed -n '/^#   macpilot /s/^#   //p' "$0"
+    # A command is the first 25 characters of its line, what it does the rest
+    sed -n '/^#   macpilot /s/^#   //p' "$0" | while IFS= read -r _line; do
+      echo "$(paint cyan "$(printf '%s' "$_line" | cut -c 1-25)")$(printf '%s' "$_line" | cut -c 26-)"
+    done
     echo ""
-    echo "Topics for macpilot help TOPIC:"
+    heading "Topics for macpilot help TOPIC:"
     for _page in "$MACPILOT_DIR"/docs/*.md; do
       [ -f "$_page" ] || continue
       _topic="$(basename "$_page" .md)"
       [ "$_topic" != README ] || _topic="overview"
-      printf '  %-18s %s\n' "$_topic" "$(sed -n '1s/^# //p' "$_page")"
+      echo "  $(paint cyan "$(printf '%-18s' "$_topic")") $(sed -n '1s/^# //p' "$_page")"
     done
     return 0
   fi
@@ -318,7 +377,7 @@ help() {
   _page="$MACPILOT_DIR/docs/$1.md"
   [ "$1" != overview ] || _page="$MACPILOT_DIR/docs/README.md"
   [ -f "$_page" ] || die "no topic named $1 (macpilot help lists them)"
-  cat "$_page"
+  paint_page < "$_page"
 }
 
 case "${1:-status}" in
@@ -337,8 +396,8 @@ case "${1:-status}" in
   show)    _file="$(proposal "${2:-}")" || exit 1; cat "$_file" ;;
   approve) approve "${2:-}" ;;
   reject)  reject "${2:-}" ;;
-  stop)    touch "$MACPILOT_DIR/STOP"; echo "STOP is on: no agent runs until macpilot resume." ;;
-  resume)  rm -f "$MACPILOT_DIR/STOP"; echo "STOP is off: agents run again." ;;
+  stop)    touch "$MACPILOT_DIR/STOP"; echo "$(paint red "STOP is on:") no agent runs until macpilot resume." ;;
+  resume)  rm -f "$MACPILOT_DIR/STOP"; echo "$(paint green "STOP is off:") agents run again." ;;
   new)     new_agent "${2:-}" ;;
   doctor)  doctor ;;
   help|-h|--help) help "${2:-}" ;;

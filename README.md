@@ -271,6 +271,8 @@ bin/macpilot help TOPIC      # a page from docs/, such as polling or drop-folder
 
 To type just `macpilot`, link it into a folder on your PATH: `ln -s "$PWD/bin/macpilot" ~/.local/bin/macpilot`.
 
+At a terminal the output is coloured: green is fine, yellow is worth a look, red needs doing. Piped or redirected it is plain text, and `NO_COLOR=1` turns colour off.
+
 `approve` only works when you run it in a terminal, so nothing scheduled can approve a proposal through it. `reject` keeps the file in `done/`, unrun, until log rotation.
 
 ## Running manually

@@ -940,7 +940,7 @@ with_timeout "$@"
 TIMER
 timer() { env -i HOME="$sbhome" PATH="/usr/bin:/bin" sh "$rt/agents/timer.sh" "$@"; }
 assert_eq "with_timeout: a fast command's output and exit code" "hi 0" "$({ timer 98761 echo hi; echo " $?"; } | tr -d '\n')"
-assert_eq "with_timeout: no timer left after a fast command" "0" "$(pgrep -f '^sleep 98761$' | wc -l | tr -d ' ')"
+assert_eq "with_timeout: no watchdog left after a fast command" "0" "$(pgrep -f 'timer.sh 98761 echo hi' | wc -l | tr -d ' ')"
 assert_fail "with_timeout: a slow command is stopped" timer 1 sleep 98762
 assert_eq "with_timeout: the stopped command is gone" "0" "$(pgrep -f '^sleep 98762$' | wc -l | tr -d ' ')"
 
@@ -1879,6 +1879,8 @@ assert_eq "logs: the end of the job's log" "two three" \
 
 # The inbox
 cmd() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=myrunner sh "$mc/bin/macpilot" "$@"; }
+# The same, passing on the colour setting it is called with
+cmd_env() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=myrunner CLICOLOR_FORCE="${CLICOLOR_FORCE:-}" sh "$mc/bin/macpilot" "$@"; }
 assert_eq "inbox: name, what it does, who proposed it" "improve-1|Apply the proposed changes|from improve, 2026-12-12 05:00" \
   "$(cmd inbox | sed -n '1,3p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
 assert_eq "show: prints the proposal" "1" "$(cmd show improve-1 | grep -c 'touch ')"
@@ -1932,6 +1934,26 @@ assert_eq "help: lists the docs pages as topics" "1" "$(cmd help | grep -c '^  p
 assert_eq "help TOPIC: prints that page" "# Polling" "$(cmd help polling | sed -n 1p)"
 assert_fail "help: an unknown topic fails" cmd help nope
 assert_fail "an unknown command fails" cmd frobnicate
+
+# colour: none when the output is not a terminal, and the same text when it is
+esc="$(printf '\033')"
+strip() { sed "s/$esc\[[0-9;]*m//g"; }
+for view in "" doctor inbox help "help polling" "logs sweep"; do
+  # shellcheck disable=SC2086
+  plain="$(cmd $view 2>&1 || true)"
+  # shellcheck disable=SC2086
+  painted="$(CLICOLOR_FORCE=1 cmd_env $view 2>&1 || true)"
+  assert_eq "colour: ${view:-status} has none when piped" "0" "$(printf '%s' "$plain" | grep -c "$esc" || true)"
+  assert_eq "colour: ${view:-status} has some when forced" "1" "$(printf '%s' "$painted" | grep -c "$esc" | sed 's/^[1-9][0-9]*$/1/')"
+  assert_eq "colour: ${view:-status} is the same text without it" "$plain" "$(printf '%s' "$painted" | strip)"
+done
+assert_eq "colour: NO_COLOR wins over a forced terminal" "0" \
+  "$(env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=myrunner NO_COLOR=1 CLICOLOR_FORCE=1 sh "$mc/bin/macpilot" | grep -c "$esc" || true)"
+printf '[2026-12-12 07:30:09] FAILED (exit 1)\n' > "$mc/logs/hello.log"
+assert_eq "colour: a failed job is red" "1" \
+  "$(CLICOLOR_FORCE=1 cmd_env | grep -c "$esc\[31mFAILED")"
+assert_eq "colour: a failed line in a log is red" "1" \
+  "$(CLICOLOR_FORCE=1 cmd_env logs hello | grep -c "^$esc\[31m\[2026-12-12 07:30:09\] FAILED")"
 
 # ============================================================
 # Summary
