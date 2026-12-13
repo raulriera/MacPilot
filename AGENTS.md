@@ -77,7 +77,7 @@ Report path: $report_file" \
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `send_request LABEL` and `take_request` (see Starting another agent).
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL` and `take_request` (see Starting another agent).
 
 ## Runner
 
@@ -151,7 +151,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 
 ## The macpilot command
 
-`bin/macpilot` is for the user at a terminal, not for agents: never call it from an agent's script. It only wraps what exists (`lib/schedule.sh`, the queue folders, `STOP`, `docs/`), so a new feature gets a subcommand only when the user would otherwise have to remember a path. Its list of commands is the comment at the top of the file, which `macpilot help` prints, and its banner is read from `README.md`. It is the one program that runs while `STOP` exists (see Kill switch in `lib/macpilot.sh`); never give an agent that exception. `approve` must keep refusing to run without a terminal.
+`bin/macpilot` is for the user at a terminal, not for agents: never call it from an agent's script. It only wraps what exists (`lib/schedule.sh`, the queue folders, `STOP`, `docs/`), so a new feature gets a subcommand only when the user would otherwise have to remember a path. Its list of commands is the comment at the top of the file, which `macpilot help` prints, and its banner is read from `README.md`. All its colour comes from `paint` in the library, and piped output must stay the same text without it. It is the one program that runs while `STOP` exists (see Kill switch in `lib/macpilot.sh`); never give an agent that exception. `approve` must keep refusing to run without a terminal.
 
 ## Adding an agent
 

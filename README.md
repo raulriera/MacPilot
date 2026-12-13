@@ -266,10 +266,13 @@ bin/macpilot inbox           # proposals waiting; then show, approve or reject N
 bin/macpilot stop            # hold every agent; resume lets them run again
 bin/macpilot new NAME        # start your own agent: script, skill and schedule line
 bin/macpilot doctor          # check the setup and say what to fix
+bin/macpilot reports [LABEL] # the newest reports, or one job's newest in full
 bin/macpilot help TOPIC      # a page from docs/, such as polling or drop-folder
 ```
 
 To type just `macpilot`, link it into a folder on your PATH: `ln -s "$PWD/bin/macpilot" ~/.local/bin/macpilot`.
+
+At a terminal the output is coloured: green is fine, yellow is worth a look, red needs doing. Piped or redirected it is plain text, and `NO_COLOR=1` turns colour off.
 
 `approve` only works when you run it in a terminal, so nothing scheduled can approve a proposal through it. `reject` keeps the file in `done/`, unrun, until log rotation.
 

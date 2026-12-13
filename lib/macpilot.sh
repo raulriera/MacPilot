@@ -607,6 +607,48 @@ mark_fetched() {
   mv "$(seen_file "$1@new.$$")" "$(seen_file "$1")"
 }
 
+# --- Paint ---
+# Prints TEXT in a colour or weight, with no line break, for lines a person
+# reads at a terminal. It is the one place colour comes from: bin/macpilot
+# uses it for everything it prints, and an agent may use it for its progress
+# lines.
+#
+# Colour is decided once, when the library loads: on when standard output is
+# a terminal, off when it is a file or a pipe, so what launchd keeps in logs/
+# stays plain text. NO_COLOR (any value) turns it off, and CLICOLOR_FORCE
+# turns it on where there is no terminal. Because it is decided at load,
+# never paint text that is data: not a prompt, a report, a ledger entry or
+# anything captured with $(...) and used again.
+#
+# Styles: bold, dim, red, green, yellow, cyan.
+#
+# Usage: echo "$(paint green "ok")  it worked"
+
+if [ -n "${NO_COLOR:-}" ]; then
+  MACPILOT_COLOR=false
+elif [ -n "${CLICOLOR_FORCE:-}" ] || { [ -t 1 ] && [ "${TERM:-dumb}" != dumb ]; }; then
+  MACPILOT_COLOR=true
+else
+  MACPILOT_COLOR=false
+fi
+
+paint() {
+  if [ "$MACPILOT_COLOR" != true ]; then
+    printf '%s' "$2"
+    return 0
+  fi
+  case "$1" in
+    bold)   _paint=1 ;;
+    dim)    _paint=2 ;;
+    red)    _paint=31 ;;
+    green)  _paint=32 ;;
+    yellow) _paint=33 ;;
+    cyan)   _paint=36 ;;
+    *)      _paint=0 ;;
+  esac
+  printf '\033[%sm%s\033[0m' "$_paint" "$2"
+}
+
 # --- Is hex64 ---
 # Succeeds when TEXT is 64 lowercase hex characters: a SHA-256 hash, or a
 # secret of that size, which is the shape DROP_SECRET must have (see
@@ -626,8 +668,10 @@ is_hex64() {
 # pipeline or with redirections. The watchdog's own output goes to /dev/null
 # so its sleep never holds the caller's stdout open: a "$(...)" around this
 # would otherwise wait for the whole timeout.
-# When the command ends first, the watchdog stops its sleep too, so no timer
-# is left running after the call.
+# The watchdog counts the time in sleeps of one second, so stopping it when
+# the command ends first leaves no long timer running: at most a one-second
+# sleep that ends by itself. (Stopping one long sleep from a trap instead
+# loses a race when the command ends at once, and can hang.)
 #
 # Usage: with_timeout SECONDS command [args...]
 
@@ -639,10 +683,12 @@ with_timeout() {
   _pid=$!
 
   (
-    sleep "$_seconds" &
-    _sleep=$!
-    trap 'kill "$_sleep" 2>/dev/null' TERM
-    wait "$_sleep" && kill "$_pid" 2>/dev/null
+    _left="$_seconds"
+    while [ "$_left" -gt 0 ]; do
+      sleep 1
+      _left=$((_left - 1))
+    done
+    kill "$_pid" 2>/dev/null
   ) >/dev/null 2>&1 &
   _watcher=$!
 
