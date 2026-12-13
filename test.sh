@@ -1831,25 +1831,25 @@ mp() { macpilot "$@" 2>&1; }
 # Status
 out="$(macpilot)"
 assert_eq "status: starts with the banner from README.md" "$(sed -n 2p "$MACPILOT_DIR/README.md")" "$(printf '%s\n' "$out" | sed -n 1p)"
-assert_eq "status: a job that never ran, not installed" "1" "$(printf '%s\n' "$out" | grep -c '^hello  *daily 07:30  *never  *- (not installed)$')"
-assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | grep -c '^sweep  *every 30m ')"
+assert_eq "status: a job that never ran, not installed" "1" "$(printf '%s\n' "$out" | grep -c '^  [^ ]* hello  *daily 07:30  *never  *- (not installed)$')"
+assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | grep -c '^  [^ ]* sweep  *every 30m ')"
 mkdir -p "$mc/logs"
 printf '%s\n' "[2026-12-11 07:30:02] OK (turns: 1/10)" "answer" "---" "[2026-12-12 07:30:09] FAILED (exit 1)" > "$mc/logs/hello.log"
 env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/lib/schedule.sh" plist hello > "$mc/home/Library/LaunchAgents/com.macpilot.hello.plist"
 touch -t 202612120730.09 "$mc/logs/hello.log"
-assert_eq "status: the last result and its time, once installed" "1" "$(macpilot | grep -c '^hello  *daily 07:30  *2026-12-12 07:30  *FAILED$')"
+assert_eq "status: the last result and its time, once installed" "1" "$(macpilot | grep -c '^  [^ ]* hello  *daily 07:30  *2026-12-12 07:30  *FAILED$')"
 # A later run that skipped the model: launchd kept its output, the log has nothing new
 echo "Unchanged since the last check-in." > "$mc/logs/hello.out"; touch -t 202612131015.00 "$mc/logs/hello.out"
 assert_eq "status: a run that skipped the model is still the last run" "1" \
-  "$(macpilot | grep -c '^hello  *daily 07:30  *2026-12-13 10:15  *FAILED on 2026-12-12$')"
+  "$(macpilot | grep -c '^  [^ ]* hello  *daily 07:30  *2026-12-13 10:15  *FAILED on 2026-12-12$')"
 rm -f "$mc/logs/hello.out"
 mkdir -p "$mc/inbox"; printf '#!/bin/sh\n# MacPilot proposal from improve, 2026-12-12 05:00\n# Apply the proposed changes\ntouch "%s/applied"\n' "$mc" > "$mc/inbox/improve-1.sh"
-assert_eq "status: counts what is waiting" "1" "$(macpilot | grep -c '^Proposals waiting: 1 ')"
+assert_eq "status: counts what is waiting" "1" "$(macpilot | grep -c '^  Proposals 1 ')"
 
 # STOP: the command keeps working, a job does not
 assert_ok "stop: creates STOP" macpilot sh -c 'sh "$0" stop >/dev/null && test -e "$1/STOP"' "$mc/bin/macpilot" "$mc"
 macpilot_stop_out="$(mp)"
-assert_eq "stop: status still works and says so" "1" "$(printf '%s\n' "$macpilot_stop_out" | grep -c '^STOP: ON')"
+assert_eq "stop: status still works and says so" "1" "$(printf '%s\n' "$macpilot_stop_out" | grep -c 'STOP is on: no agent runs')"
 assert_eq "stop: a job the command runs is held" "0" "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" run hello 2>/dev/null | grep -c 'ran as')"
 assert_eq "stop: MACPILOT_COMMAND in a job's environment changes nothing" "0" \
   "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" MACPILOT_COMMAND=1 sh "$mc/agents/hello.sh" 2>/dev/null | grep -c 'ran as')"
@@ -1875,14 +1875,14 @@ assert_eq "run: a script that cannot be run says how to fix it" "1" \
   "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" run hello 2>&1 | grep -c 'chmod +x agents/hello.sh')"
 chmod +x "$mc/agents/hello.sh"
 assert_eq "logs: the end of the job's log" "two three" \
-  "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" logs sweep 2 | sed -n '2,3p' | tr '\n' ' ' | sed 's/ $//')"
+  "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/bin/macpilot" logs sweep 2 | sed -n '3,4p' | tr '\n' ' ' | sed 's/ $//')"
 
 # The inbox
 cmd() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=myrunner sh "$mc/bin/macpilot" "$@"; }
 # The same, passing on the colour setting it is called with
 cmd_env() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=myrunner CLICOLOR_FORCE="${CLICOLOR_FORCE:-}" sh "$mc/bin/macpilot" "$@"; }
 assert_eq "inbox: name, what it does, who proposed it" "improve-1|Apply the proposed changes|from improve, 2026-12-12 05:00" \
-  "$(cmd inbox | sed -n '1,3p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
+  "$(cmd inbox | sed -n '3,5p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
 assert_eq "show: prints the proposal" "1" "$(cmd show improve-1 | grep -c 'touch ')"
 assert_fail "show: a path is not a name" cmd show ../config/schedule
 assert_fail "approve: refused without a terminal" cmd approve improve-1 < /dev/null
@@ -1929,7 +1929,7 @@ rm -f "$mc/config/.env"
 assert_eq "doctor: a missing runner" "1" "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" MACPILOT_RUNNER=nosuchrunner sh "$mc/bin/macpilot" doctor | grep -c 'FIX   runner not found on PATH: nosuchrunner')"
 
 # help
-assert_eq "help: lists every command" "12" "$(cmd help | grep -c '^macpilot')"
+assert_eq "help: lists every command" "12" "$(cmd help | grep -c '^  macpilot')"
 assert_eq "help: lists the docs pages as topics" "1" "$(cmd help | grep -c '^  polling  *Polling$')"
 assert_eq "help TOPIC: prints that page" "# Polling" "$(cmd help polling | sed -n 1p)"
 assert_fail "help: an unknown topic fails" cmd help nope
@@ -1944,9 +1944,10 @@ printf '# Hello\n\nThe second one.\nMore.\n' > "$mc/reports/hello-20261212.md"; 
 printf '# Other\n\nFrom another job.\n' > "$mc/reports/hello-work-20261213.md"; touch -t 202612130800.00 "$mc/reports/hello-work-20261213.md"
 assert_eq "reports: newest first, with when and the first line" \
   "hello-work-20261213  2026-12-13 08:00|From another job.|hello-20261212  2026-12-12 08:00|The second one." \
-  "$(cmd reports | sed -n '1,4p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
-assert_eq "reports LABEL: that job's newest, in full" "--- reports/hello-20261212.md, 2026-12-12 08:00 ---|# Hello||The second one.|More." \
-  "$(cmd reports hello | tr '\n' '|' | sed 's/|$//')"
+  "$(cmd reports | sed -n '3,6p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
+assert_eq "reports LABEL: that job's newest, in full" "# Hello||The second one.|More." \
+  "$(cmd reports hello | sed '1,2d' | tr '\n' '|' | sed 's/|$//')"
+assert_eq "reports LABEL: says which report and when" "1" "$(cmd reports hello | grep -c '^── hello-20261212 .* 2026-12-12 08:00 ──$')"
 assert_fail "reports LABEL: a job with none fails" cmd reports sweep
 assert_fail "reports LABEL: a path is not a label" cmd reports ../config
 assert_eq "status: the newest report and its first line" "hello-work-20261213  2026-12-13 08:00|From another job." \
@@ -1969,6 +1970,8 @@ assert_eq "colour: NO_COLOR wins over a forced terminal" "0" \
 printf '[2026-12-12 07:30:09] FAILED (exit 1)\n' > "$mc/logs/hello.log"
 assert_eq "colour: a failed job is red" "1" \
   "$(CLICOLOR_FORCE=1 cmd_env | grep -c "$esc\[31mFAILED")"
+assert_eq "layout: every rule is one column short of the screen" "79" \
+  "$(cmd | grep '^── ' | while IFS= read -r rule; do printf '%s' "$rule" | LC_ALL=en_US.UTF-8 wc -m | tr -d ' '; done | sort -u | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "colour: a failed line in a log is red" "1" \
   "$(CLICOLOR_FORCE=1 cmd_env logs hello | grep -c "^$esc\[31m\[2026-12-12 07:30:09\] FAILED")"
 

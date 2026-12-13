@@ -59,16 +59,40 @@ banner() {
   echo ""
 }
 
-# heading TEXT — the title of a part of the output
-heading() {
-  echo "$(paint bold "$1")"
+# How wide to draw: the terminal's width up to 100 columns, 80 anywhere else
+width=80
+if [ -t 1 ]; then
+  width="$(tput cols 2>/dev/null || echo 80)"
+  case "$width" in ""|*[!0-9]*) width=80 ;; esac
+  [ "$width" -le 100 ] || width=100
+  [ "$width" -ge 40 ] || width=40
+fi
+
+# section TITLE [HINT] — starts a part of the output: a blank line, then a
+# rule across the screen with the title at its left and, at its right, the
+# command that says more about this part
+section() {
+  _fill=$((width - ${#1} - 5))
+  _hint=""
+  if [ -n "${2:-}" ]; then
+    _fill=$((_fill - ${#2} - 4))
+    _hint=" $2 ──"
+  fi
+  [ "$_fill" -ge 2 ] || _fill=2
+  echo ""
+  echo "$(paint dim "──") $(paint bold "$1") $(paint dim "$(printf '%*s' "$_fill" '' | sed 's/ /─/g')$_hint")"
+}
+
+# wrap — text on stdin, folded at spaces to fit the screen and indented
+wrap() {
+  fold -s -w $((width - 6)) | sed 's/^/    /'
 }
 
 # paint_result TEXT — a job's last result, coloured by what it says
 paint_result() {
   case "$1" in
     FAILED*)              paint red "$1" ;;
-    *"(not installed)"|held*) paint yellow "$1" ;;
+    held*)                paint yellow "$1" ;;
     ok*)                  paint green "$1" ;;
     *)                    paint dim "$1" ;;
   esac
@@ -156,9 +180,8 @@ last_run() {
 # show_log LABEL KIND LINES TITLE — the end of one of the job's log files
 show_log() {
   [ -s "$MACPILOT_LOGS/$1.$2" ] || return 0
-  heading "--- $4 (logs/$1.$2) ---"
+  section "$4" "logs/$1.$2"
   tail -n "$3" "$MACPILOT_LOGS/$1.$2" | paint_log
-  echo ""
   shown=true
 }
 
@@ -176,8 +199,8 @@ newest_reports() {
 # report_line FILE — one line on a report: its name, when it was written, and
 # its first line of text under the title
 report_line() {
-  echo "$(paint cyan "$(basename "$1" .md)")  $(paint dim "$(date -r "$1" '+%Y-%m-%d %H:%M')")"
-  echo "    $(grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-160)"
+  echo "  $(paint cyan "$(basename "$1" .md)")  $(paint dim "$(date -r "$1" '+%Y-%m-%d %H:%M')")"
+  grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-300 | wrap
 }
 
 reports() {
@@ -185,7 +208,7 @@ reports() {
     case "$1" in */*|.*) die "not a job's label: $1" ;; esac
     _file="$(newest_reports "$1" | head -1)"
     [ -n "$_file" ] || die "no report from $1 in reports/"
-    heading "--- reports/$(basename "$_file"), $(date -r "$_file" '+%Y-%m-%d %H:%M') ---"
+    section "$(basename "$_file" .md)" "$(date -r "$_file" '+%Y-%m-%d %H:%M')"
     paint_page < "$_file"
     return 0
   fi
@@ -195,42 +218,51 @@ reports() {
     echo ""
     return 0
   fi
+  section "Reports" "macpilot reports LABEL"
   printf '%s\n' "$_files" | while IFS= read -r _file; do report_line "$_file"; done
-  echo ""
-  paint dim "macpilot reports LABEL prints a job's newest report in full"
-  echo ""
 }
 
 status() {
   banner
   echo ""
-  if [ -e "$MACPILOT_DIR/STOP" ]; then _stop="$(paint red "ON, no agent runs (macpilot resume)")"; else _stop="$(paint green off)"; fi
-  echo "$(paint bold STOP:) $_stop      $(paint bold "notifications today:") $(daily_count pings) of ${MACPILOT_PING_CAP:-5}"
-  echo ""
+  _pings="$(daily_count pings)"
+  if [ "$_pings" -ge "${MACPILOT_PING_CAP:-5}" ]; then _pings="$(paint yellow "$_pings of ${MACPILOT_PING_CAP:-5}")"; else _pings="$_pings of ${MACPILOT_PING_CAP:-5}"; fi
+  if [ -e "$MACPILOT_DIR/STOP" ]; then
+    echo "  $(paint red "■ STOP is on:") no agent runs $(paint dim "(macpilot resume)")   $(paint dim "·")   notifications today $_pings"
+  else
+    echo "  $(paint green "● Running")   $(paint dim "·")   notifications today $_pings"
+  fi
 
+  section "Jobs" "macpilot run LABEL"
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
-    echo "No config/schedule yet. Start with: cp config/schedule.example config/schedule"
+    echo "  No config/schedule yet. Start with: cp config/schedule.example config/schedule"
   else
     _jobs="$(schedule jobs)" || exit 1
-    heading "$(printf '%-18s %-26s %-17s %s' JOB WHEN "LAST RUN" RESULT)"
+    [ -n "$_jobs" ] || echo "  $(paint dim "No jobs in config/schedule yet.")"
     printf '%s\n' "$_jobs" | while IFS='|' read -r _label _script _when; do
       [ -n "$_label" ] || continue
       _last="$(last_run "$_label")"
       _result="${_last#*|}"
-      [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _result="$_result (not installed)"
+      # The mark carries the result's colour: filled when the job has run
+      case "$_result" in
+        FAILED*) _mark="$(paint red "●")" ;;
+        held*)   _mark="$(paint yellow "●")" ;;
+        -)       _mark="$(paint dim "○")" ;;
+        *)       _mark="$(paint green "●")" ;;
+      esac
+      _note=""
+      [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _note=" $(paint yellow "(not installed)")"
       # Padded before it is painted, so the colour codes do not shift the columns
-      echo "$(paint cyan "$(printf '%-18s' "$_label")") $(printf '%-26s' "$_when") $(paint dim "$(printf '%-17s' "${_last%%|*}")") $(paint_result "$_result")"
+      echo "  $_mark $(paint cyan "$(printf '%-18s' "$_label")") $(printf '%-26s' "$_when") $(paint dim "$(printf '%-17s' "${_last%%|*}")") $(paint_result "$_result")$_note"
     done
   fi
 
-  echo ""
-  echo "Proposals waiting: $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")   $(paint dim "(macpilot inbox)")"
-  echo "Approved, not run yet: $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")"
-  echo "Requests waiting: $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
+  section "Waiting for you" "macpilot inbox"
+  echo "  Proposals $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")   $(paint dim "·")   Approved, not run yet $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")   $(paint dim "·")   Requests $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
+
   _file="$(newest_reports | head -1)"
   if [ -n "$_file" ]; then
-    echo ""
-    echo "$(paint bold "Newest report")   $(paint dim "(macpilot reports)")"
+    section "Newest report" "macpilot reports"
     report_line "$_file"
   fi
 }
@@ -239,9 +271,10 @@ inbox() {
   _any=false
   for _file in "$MACPILOT_INBOX"/*.sh; do
     [ -f "$_file" ] || continue
+    [ "$_any" = true ] || section "Waiting for you" "macpilot show NAME"
     _any=true
     # Line 2 says who proposed it and when, line 3 what it does
-    printf '%s\n    %s\n    %s\n' "$(paint cyan "$(basename "$_file" .sh)")" \
+    printf '  %s\n    %s\n    %s\n' "$(paint cyan "$(basename "$_file" .sh)")" \
       "$(sed -n '3s/^# //p' "$_file")" "$(paint dim "$(sed -n '2s/^# MacPilot proposal //p' "$_file")")"
   done
   if [ "$_any" = true ]; then
@@ -344,7 +377,7 @@ note() { echo "  $(paint yellow note)  $*"; }
 fix()  { echo "  $(paint red FIX)   $*"; fixes=$((fixes + 1)); }
 
 doctor() {
-  heading "Setup"
+  section "Setup"
   if [ -f "$MACPILOT_ENV" ]; then
     case "$(stat -f '%Lp' "$MACPILOT_ENV")" in
       600) ok "config/.env exists and only you can read it" ;;
@@ -369,7 +402,7 @@ doctor() {
   [ -s "$MACPILOT_MEMORY/USER.md" ] || note "no memory/USER.md: a few lines about you make every agent's answers fit better"
   [ ! -e "$MACPILOT_DIR/STOP" ] || note "STOP exists: no agent runs until macpilot resume"
 
-  heading "Schedule"
+  section "Schedule"
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
     fix "no config/schedule: cp config/schedule.example config/schedule, edit it, then ./install.sh"
   elif ! _labels="$(schedule labels 2>&1)"; then
@@ -391,7 +424,7 @@ doctor() {
   fi
 
   if [ -n "${DROP_FOLDER:-}" ]; then
-    heading "Drop folder"
+    section "Drop folder"
     if ls "$DROP_FOLDER" >/dev/null 2>&1; then ok "the folder can be read"; else fix "DROP_FOLDER is missing or macOS does not let this read it (see Drop folder in README.md)"; fi
     if is_hex64 "$DROP_SECRET"; then ok "DROP_SECRET has the right shape"; else fix "DROP_SECRET must be 64 lowercase hex characters: openssl rand -hex 32"; fi
     if [ -n "${DROP_ALLOW:-}" ]; then ok "a file may start: $DROP_ALLOW"; else note "DROP_ALLOW is empty: no file can start anything"; fi
@@ -404,13 +437,12 @@ doctor() {
 help() {
   if [ -z "${1:-}" ]; then
     banner
-    echo ""
+    section "Commands"
     # A command is the first 25 characters of its line, what it does the rest
     sed -n '/^#   macpilot /s/^#   //p' "$0" | while IFS= read -r _line; do
-      echo "$(paint cyan "$(printf '%s' "$_line" | cut -c 1-25)")$(printf '%s' "$_line" | cut -c 26-)"
+      echo "  $(paint cyan "$(printf '%s' "$_line" | cut -c 1-25)")$(printf '%s' "$_line" | cut -c 26-)"
     done
-    echo ""
-    heading "Topics for macpilot help TOPIC:"
+    section "Topics" "macpilot help TOPIC"
     for _page in "$MACPILOT_DIR"/docs/*.md; do
       [ -f "$_page" ] || continue
       _topic="$(basename "$_page" .md)"
