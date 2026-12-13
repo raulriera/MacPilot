@@ -520,7 +520,7 @@ assert_eq "skill: no inputs, no Inputs heading" "0" "$(grep -c 'Inputs for this 
 assert_fail "skill: a missing skill fails" run_skilled PROBE_SKILL=nope
 
 # ============================================================
-# 9. Safety: clean runner environment, quiet result, ping cap, STOP
+# 9. Safety: clean runner environment, quiet result, ping cap, run cap, STOP
 # ============================================================
 echo "--- Safety ---"
 
@@ -578,6 +578,55 @@ for i in 1 2 3 4 5; do run_notifying MACPILOT_RUNNER=myrunner MACPILOT_PING_CAP=
 assert_eq "ping cap: cap + one notice sent" "3" "$(curl_calls)"
 assert_eq "ping cap: the third is the cap notice" "1" "$(sed -n 3p "$rt/out/curl" | grep -c 'cap (2) reached')"
 assert_eq "ping cap: suppressed notifications are logged" "3" "$(grep -c 'Notification suppressed' "$rt/logs/probe.log")"
+
+# Run cap: calls up to the cap run and are counted, across agents; the next is
+# refused before the runner starts, uses up nothing and notifies once a day
+runs_today() { cat "$rt/state/runs-"* 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+rm -rf "$rt/state" "$rt/out/curl" "$rt/logs"
+assert_ok "run cap: a call under the cap runs" run_notifying MACPILOT_RUNNER=quietrunner MACPILOT_RUN_CAP=2
+assert_ok "run cap: so does the last one, from another agent" \
+  run_notifying MACPILOT_RUNNER=quietrunner MACPILOT_RUN_CAP=2 MACPILOT_AGENT_NAME=other
+assert_eq "run cap: each call is counted, whatever the agent" "probe other" "$(runs_today)"
+rm -f "$rt/out/argv"
+assert_fail "run cap: the call at the cap fails" run_notifying MACPILOT_RUNNER=myrunner MACPILOT_RUN_CAP=2
+assert_fail "run cap: for every agent" run_notifying MACPILOT_RUNNER=myrunner MACPILOT_RUN_CAP=2 MACPILOT_AGENT_NAME=other
+assert_eq "run cap: the runner is not started" "no" "$([ -e "$rt/out/argv" ] && echo yes || echo no)"
+assert_eq "run cap: a refused call is not counted" "probe other" "$(runs_today)"
+assert_eq "run cap: one notification for the day" "1 1" "$(curl_calls) $(grep -c 'cap of 2 model calls' "$rt/out/curl")"
+assert_eq "run cap: each refusal is in its agent's log" "1 1" \
+  "$(grep -c '\] HELD: daily cap of 2 model calls' "$rt/logs/probe.log") $(grep -c '\] HELD: daily cap of 2 model calls' "$rt/logs/other.log")"
+assert_fail "run cap: a cap that is not a number refuses" run_probe MACPILOT_RUNNER=myrunner MACPILOT_RUN_CAP=lots
+
+# The default is 20
+rm -rf "$rt/state"; mkdir -p "$rt/state"
+i=0; while [ "$i" -lt 19 ]; do echo other; i=$((i + 1)); done > "$rt/state/runs-$(date +%Y-%m-%d)"
+assert_ok "run cap: by default the twentieth call runs" run_probe MACPILOT_RUNNER=myrunner
+assert_fail "run cap: by default the next is refused" run_probe MACPILOT_RUNNER=myrunner
+
+# A run that never reaches the runner uses up no call
+rm -rf "$rt/state"
+run_skilled PROBE_SKILL=nope >/dev/null || true
+run_probe MACPILOT_RUNNER=nosuchrunner >/dev/null || true
+touch "$rt/STOP"; run_probe MACPILOT_RUNNER=myrunner >/dev/null; rm -f "$rt/STOP"
+assert_eq "run cap: a missing skill, a missing runner and STOP count nothing" "" "$(runs_today)"
+
+# An agent that calls the model twice: the first runs, the second is refused
+# and ends the script, unless the script says otherwise
+cat > "$rt/agents/twice.sh" <<'PROBE'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+run_agent "first" --quiet
+if [ -n "${GO_ON:-}" ]; then run_agent "second" || echo "went on"; else run_agent "second"; fi
+echo "end"
+PROBE
+run_twice() {
+  rm -rf "$rt/state"
+  env -i HOME="$rt/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner MACPILOT_RUN_CAP=1 \
+    PATH="$rt/bin:/usr/bin:/bin" "$@" sh "$rt/agents/twice.sh" 2>/dev/null | tr '\n' '|'
+}
+assert_eq "run cap: a refused second call ends the script" "answer from myrunner|" "$(run_twice)"
+assert_eq "run cap: a script can go on after a refusal" "answer from myrunner|went on|end|" "$(run_twice GO_ON=1)"
+rm -rf "$rt/state"
 
 # STOP file: nothing runs, exit 0, logged
 rm -rf "$rt/out/argv" "$rt/logs"
@@ -1835,8 +1884,10 @@ out="$(macpilot)"
 assert_eq "status: starts with the banner from README.md" "$(sed -n 2p "$MACPILOT_DIR/README.md")" "$(printf '%s\n' "$out" | sed -n 1p)"
 assert_eq "status: then the MacPilot box" "1" "$(printf '%s\n' "$out" | grep -c '^┌─ MacPilot ─')"
 assert_eq "status: says agents are running" "Agents          ● Running" "$(printf '%s\n' "$out" | cells | sed -n 1p)"
-assert_eq "status: the jobs table has its headings" "  JOB     SCHEDULE      LAST RUN   RESULT   ACTIVE" "$(printf '%s\n' "$out" | cells | sed -n 3p)"
-assert_eq "status: a job that never ran, not installed" "○ hello   daily 07:30   never      -        no, run ./install.sh" "$(printf '%s\n' "$out" | cells | sed -n 4p)"
+assert_eq "status: today's notifications and model calls" "Notifications   0 of 5 today|Model calls     0 of 20 today" \
+  "$(printf '%s\n' "$out" | cells | sed -n 2,3p | tr '\n' '|' | sed 's/|$//')"
+assert_eq "status: the jobs table has its headings" "  JOB     SCHEDULE      LAST RUN   RESULT   ACTIVE" "$(printf '%s\n' "$out" | cells | sed -n 4p)"
+assert_eq "status: a job that never ran, not installed" "○ hello   daily 07:30   never      -        no, run ./install.sh" "$(printf '%s\n' "$out" | cells | sed -n 5p)"
 assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | cells | grep -c '^○ sweep   every 30m ')"
 mkdir -p "$mc/logs"
 printf '%s\n' "[2026-12-11 07:30:02] OK (turns: 1/10)" "answer" "---" "[2026-12-12 07:30:09] FAILED (exit 1)" > "$mc/logs/hello.log"
@@ -1848,6 +1899,17 @@ echo "Unchanged since the last check-in." > "$mc/logs/hello.out"; touch -t 20261
 assert_eq "status: a run that skipped the model is still the last run" "1" \
   "$(macpilot | cells | grep -c '^● hello   daily 07:30   2026-12-13 10:15   FAILED on 2026-12-12   yes$')"
 rm -f "$mc/logs/hello.out"
+# A job the run cap refused, and the count in the first box
+cp "$mc/logs/hello.log" "$mc/hello.log"
+echo "[2026-12-13 07:30:04] HELD: daily cap of 2 model calls reached" >> "$mc/logs/hello.log"; touch -t 202612130730.04 "$mc/logs/hello.log"
+assert_eq "status: a job the run cap refused" "1" \
+  "$(macpilot | cells | grep -c '^● hello   daily 07:30   2026-12-13 07:30   held by the cap   yes$')"
+mv "$mc/hello.log" "$mc/logs/hello.log"
+mkdir -p "$mc/state"; printf 'hello\nsweep\n' > "$mc/state/runs-$(date +%Y-%m-%d)"
+assert_eq "status: counts today's model calls" "1" "$(macpilot MACPILOT_RUN_CAP=3 | cells | grep -c '^Model calls     2 of 3 today$')"
+assert_eq "status: yellow only once the cap is reached" "0 1" \
+  "$(macpilot CLICOLOR_FORCE=1 MACPILOT_RUN_CAP=3 | grep -c "$(printf '\033')\[33m2 of 3 today") $(macpilot CLICOLOR_FORCE=1 MACPILOT_RUN_CAP=2 | grep -c "$(printf '\033')\[33m2 of 2 today")"
+rm -f "$mc/state/runs-"*
 mkdir -p "$mc/inbox"; printf '#!/bin/sh\n# MacPilot proposal from improve, 2026-12-12 05:00\n# Apply the proposed changes\ntouch "%s/applied"\n' "$mc" > "$mc/inbox/improve-1.sh"
 assert_eq "status: counts what is waiting" "1" "$(macpilot | cells | grep -c '^Proposals  *1$')"
 
@@ -1977,7 +2039,8 @@ assert_eq "colour: a failed job is red" "1" \
   "$(CLICOLOR_FORCE=1 cmd_env | grep -c "$esc\[31mFAILED")"
 printf 'A line far too long for a box: %s\n' "$(printf '%0200d' 0)" >> "$mc/reports/hello-20261212.md"
 # A shell in a UTF-8 locale reads variable names differently: the output must still be whole characters
-assert_ok "layout: valid UTF-8 from a shell in a UTF-8 locale" sh -c 'LANG=en_US.UTF-8 sh "$0" | iconv -f UTF-8 -t UTF-8 >/dev/null' "$mc/bin/macpilot"
+# (into a file: macOS's iconv can fail on valid text when it writes to /dev/null)
+assert_ok "layout: valid UTF-8 from a shell in a UTF-8 locale" sh -c 'LANG=en_US.UTF-8 sh "$0" | iconv -f UTF-8 -t UTF-8 > "$1"' "$mc/bin/macpilot" "$mc/utf8"
 assert_eq "layout: every line of every box is one column short of the screen" "79" \
   "$(for view in "" doctor inbox reports "reports hello" help "logs hello"; do cmd $view 2>&1; done | grep '[│┌├└]' | while IFS= read -r rule; do printf '%s' "$rule" | LC_ALL=en_US.UTF-8 wc -m | tr -d ' '; done | sort -u | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "colour: a failed line in a log is red" "1" \

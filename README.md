@@ -236,6 +236,7 @@ MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./examples/diges
 - **Approval queue.** Changes to your agents wait in `inbox/` until you move them to `approved/`. The model cannot write to either folder.
 - **Kill switch.** `touch STOP` pauses every agent, and holds approved proposals and files in the drop folder.
 - **Notification cap.** At most `MACPILOT_PING_CAP` notifications a day (default 5). An agent with nothing to report stays silent.
+- **Model call cap.** At most `MACPILOT_RUN_CAP` model calls a day across all agents (default 20). After that no agent calls the model until midnight, and you get one notification about it. `macpilot` shows today's count.
 - **Limits.** Every run has a timeout; turn limits apply where the runner supports them.
 
 ## Notifications

@@ -261,8 +261,8 @@ propose() {
 
 # --- Daily count ---
 # Counts how often something happened today, across all agents and their
-# separate processes. It is what every daily cap is built on (see Notify and
-# Start agent).
+# separate processes. It is what every daily cap is built on (see Notify,
+# Start agent and Run agent).
 #
 # daily_add NAME counts one more; daily_count NAME prints today's number, 0
 # when there is none. The count is the number of lines in state/NAME-<date>,
@@ -706,16 +706,31 @@ with_timeout() {
 #   1. Parses flags (--model, --max-turns, --timeout, --allowedTools,
 #      --skill, --sandbox, --quiet)
 #   2. Builds the runner command from MACPILOT_RUNNER (see below)
-#   3. Runs it with the prompt on stdin, under with_timeout, which kills the
+#   3. Counts the call against the day's cap, or refuses it (see below)
+#   4. Runs it with the prompt on stdin, under with_timeout, which kills the
 #      process if it hangs (not every runner has its own timeout)
-#   4. Takes the runner's stdout as the result. Only the claude runner prints
+#   5. Takes the runner's stdout as the result. Only the claude runner prints
 #      JSON, which is parsed with jq (array and object formats, turn usage,
 #      error_max_turns subtypes); every other runner prints plain text
-#   5. Logs the timestamped result to logs/$AGENT_NAME.log
-#   6. Sends a notification with a truncated summary, unless --quiet is set
+#   6. Logs the timestamped result to logs/$AGENT_NAME.log
+#   7. Sends a notification with a truncated summary, unless --quiet is set
 #      (for agents that send their own notifications) or the result is quiet:
 #      empty, or starting with MACPILOT_OK. A prompt can tell the model to
 #      answer MACPILOT_OK when nothing needs the user's attention.
+#
+# A daily cap (MACPILOT_RUN_CAP, default 20) limits model calls across all
+# agents, so a schedule that runs too often cannot use up the model's quota.
+# Each call is counted in state/runs-<date> (see Daily count) just before the
+# runner starts, so a call that fails counts, and one that never got that far
+# (a missing skill, runner or sandbox profile, the STOP file) does not. At the
+# cap, or with a cap that is not a number, run_agent does not start the runner:
+# it writes a HELD line to the agent's log and to stderr, notifies once a day
+# for all agents together (see Notify daily) and returns 1. That ends a script
+# running under set -e, as a failed run does: add "|| ..." when the rest should
+# go on. A script that calls run_agent twice can have its first call run and
+# its second refused. The cap is read from the calling agent's environment:
+# config/.env for all agents, or a line in config/schedule for that job. 0
+# refuses every call.
 #
 # The runner is a variable, so no vendor is required:
 #   MACPILOT_RUNNER  claude (default), acpx, opencode, or any other command
@@ -943,6 +958,15 @@ $prompt"
   done
   set -- env -i HOME="$HOME" PATH="$PATH" \
     ${USER:+USER="$USER"} ${TMPDIR:+TMPDIR="$TMPDIR"} ${LANG:+LANG="$LANG"} "$@"
+
+  # Daily cap, written so that a cap that is not a number refuses, and so does
+  # a call that cannot be counted
+  _run_cap="${MACPILOT_RUN_CAP:-20}"
+  if ! [ "$(daily_count runs)" -lt "$_run_cap" ] || ! daily_add runs; then
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] HELD: daily cap of $_run_cap model calls reached (MACPILOT_RUN_CAP). $AGENT_NAME did not call the model." | tee -a "$log_file" >&2
+    notify_daily runs "MacPilot" "Daily cap of $_run_cap model calls reached. No agent calls the model again until tomorrow."
+    return 1
+  fi
 
   # Run the command with a timeout to prevent hangs. No temp file and no
   # trap, so a trap the calling script set stays in place.
