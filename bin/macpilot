@@ -62,12 +62,16 @@ banner() {
 # How wide to draw: the terminal's width up to 100 columns, 80 anywhere else
 width=80
 if [ -t 1 ]; then
-  width="$(tput cols 2>/dev/null || echo 80)"
+  # Asked of the terminal itself: inside $(...) standard output is a pipe
+  width="$(stty size 2>/dev/null < /dev/tty | cut -d ' ' -f 2)"
   case "$width" in ""|*[!0-9]*) width=80 ;; esac
-  [ "$width" -le 100 ] || width=100
+  [ "$width" -le 120 ] || width=120
   [ "$width" -ge 40 ] || width=40
 fi
 
+# Everything under a section is indented three columns, which puts it under
+# the section's title. A line that belongs to the one above it gets two more.
+#
 # section TITLE [HINT] — starts a part of the output: a blank line, then a
 # rule across the screen with the title at its left and, at its right, the
 # command that says more about this part
@@ -85,7 +89,7 @@ section() {
 
 # wrap — text on stdin, folded at spaces to fit the screen and indented
 wrap() {
-  fold -s -w $((width - 6)) | sed 's/^/    /'
+  fold -s -w $((width - 5)) | sed -e 's/ *$//' -e 's/^/   /'
 }
 
 # paint_result TEXT — a job's last result, coloured by what it says
@@ -199,7 +203,7 @@ newest_reports() {
 # report_line FILE — one line on a report: its name, when it was written, and
 # its first line of text under the title
 report_line() {
-  echo "  $(paint cyan "$(basename "$1" .md)")  $(paint dim "$(date -r "$1" '+%Y-%m-%d %H:%M')")"
+  echo "   $(paint cyan "$(basename "$1" .md)")  $(paint dim "$(date -r "$1" '+%Y-%m-%d %H:%M')")"
   grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-300 | wrap
 }
 
@@ -228,17 +232,26 @@ status() {
   _pings="$(daily_count pings)"
   if [ "$_pings" -ge "${MACPILOT_PING_CAP:-5}" ]; then _pings="$(paint yellow "$_pings of ${MACPILOT_PING_CAP:-5}")"; else _pings="$_pings of ${MACPILOT_PING_CAP:-5}"; fi
   if [ -e "$MACPILOT_DIR/STOP" ]; then
-    echo "  $(paint red "■ STOP is on:") no agent runs $(paint dim "(macpilot resume)")   $(paint dim "·")   notifications today $_pings"
+    echo "   $(paint red "■ STOP is on:") no agent runs $(paint dim "(macpilot resume)")  $(paint dim "·")  notifications today $_pings"
   else
-    echo "  $(paint green "● Running")   $(paint dim "·")   notifications today $_pings"
+    echo "   $(paint green "● Running")  $(paint dim "·")  notifications today $_pings"
   fi
 
   section "Jobs" "macpilot run LABEL"
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
-    echo "  No config/schedule yet. Start with: cp config/schedule.example config/schedule"
+    echo "   No config/schedule yet. Start with: cp config/schedule.example config/schedule"
   else
     _jobs="$(schedule jobs)" || exit 1
-    [ -n "$_jobs" ] || echo "  $(paint dim "No jobs in config/schedule yet.")"
+    [ -n "$_jobs" ] || echo "   $(paint dim "No jobs in config/schedule yet.")"
+    # Each column is as wide as its longest entry
+    _wide_label=0
+    _wide_when=0
+    while IFS='|' read -r _label _script _when; do
+      [ "${#_label}" -le "$_wide_label" ] || _wide_label="${#_label}"
+      [ "${#_when}" -le "$_wide_when" ] || _wide_when="${#_when}"
+    done <<JOBS
+$_jobs
+JOBS
     printf '%s\n' "$_jobs" | while IFS='|' read -r _label _script _when; do
       [ -n "$_label" ] || continue
       _last="$(last_run "$_label")"
@@ -250,15 +263,16 @@ status() {
         -)       _mark="$(paint dim "○")" ;;
         *)       _mark="$(paint green "●")" ;;
       esac
+      # In config/schedule but not loaded into launchd: it runs only by hand
       _note=""
-      [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _note=" $(paint yellow "(not installed)")"
+      [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _note="  $(paint yellow "not scheduled yet: ./install.sh")"
       # Padded before it is painted, so the colour codes do not shift the columns
-      echo "  $_mark $(paint cyan "$(printf '%-18s' "$_label")") $(printf '%-26s' "$_when") $(paint dim "$(printf '%-17s' "${_last%%|*}")") $(paint_result "$_result")$_note"
+      echo "   $_mark $(paint cyan "$(printf '%-*s' "$_wide_label" "$_label")")  $(printf '%-*s' "$_wide_when" "$_when")  $(paint dim "$(printf '%-16s' "${_last%%|*}")")  $(paint_result "$_result")$_note"
     done
   fi
 
   section "Waiting for you" "macpilot inbox"
-  echo "  Proposals $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")   $(paint dim "·")   Approved, not run yet $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")   $(paint dim "·")   Requests $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
+  echo "   Proposals $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")  $(paint dim "·")  Approved, not run yet $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")  $(paint dim "·")  Requests $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
 
   _file="$(newest_reports | head -1)"
   if [ -n "$_file" ]; then
@@ -274,12 +288,12 @@ inbox() {
     [ "$_any" = true ] || section "Waiting for you" "macpilot show NAME"
     _any=true
     # Line 2 says who proposed it and when, line 3 what it does
-    printf '  %s\n    %s\n    %s\n' "$(paint cyan "$(basename "$_file" .sh)")" \
+    printf '   %s\n     %s\n     %s\n' "$(paint cyan "$(basename "$_file" .sh)")" \
       "$(sed -n '3s/^# //p' "$_file")" "$(paint dim "$(sed -n '2s/^# MacPilot proposal //p' "$_file")")"
   done
   if [ "$_any" = true ]; then
     echo ""
-    paint dim "macpilot show NAME, then macpilot approve NAME or macpilot reject NAME"
+    paint dim "   macpilot show NAME, then macpilot approve NAME or macpilot reject NAME"
     echo ""
   else
     paint dim "Nothing is waiting."
@@ -372,9 +386,9 @@ SKILL
 # doing and makes the command fail.
 
 fixes=0
-ok()   { echo "  $(paint green ok)    $*"; }
-note() { echo "  $(paint yellow note)  $*"; }
-fix()  { echo "  $(paint red FIX)   $*"; fixes=$((fixes + 1)); }
+ok()   { echo "   $(paint green ok)    $*"; }
+note() { echo "   $(paint yellow note)  $*"; }
+fix()  { echo "   $(paint red FIX)   $*"; fixes=$((fixes + 1)); }
 
 doctor() {
   section "Setup"
@@ -431,7 +445,7 @@ doctor() {
   fi
 
   echo ""
-  if [ "$fixes" -eq 0 ]; then echo "$(paint green "Nothing to fix.")"; else echo "$(paint red "$fixes to fix.")"; return 1; fi
+  if [ "$fixes" -eq 0 ]; then echo "   $(paint green "Nothing to fix.")"; else echo "   $(paint red "$fixes to fix.")"; return 1; fi
 }
 
 help() {
@@ -440,14 +454,14 @@ help() {
     section "Commands"
     # A command is the first 25 characters of its line, what it does the rest
     sed -n '/^#   macpilot /s/^#   //p' "$0" | while IFS= read -r _line; do
-      echo "  $(paint cyan "$(printf '%s' "$_line" | cut -c 1-25)")$(printf '%s' "$_line" | cut -c 26-)"
+      echo "   $(paint cyan "$(printf '%s' "$_line" | cut -c 1-25)")$(printf '%s' "$_line" | cut -c 26-)"
     done
     section "Topics" "macpilot help TOPIC"
     for _page in "$MACPILOT_DIR"/docs/*.md; do
       [ -f "$_page" ] || continue
       _topic="$(basename "$_page" .md)"
       [ "$_topic" != README ] || _topic="overview"
-      echo "  $(paint cyan "$(printf '%-18s' "$_topic")") $(sed -n '1s/^# //p' "$_page")"
+      echo "   $(paint cyan "$(printf '%-18s' "$_topic")") $(sed -n '1s/^# //p' "$_page")"
     done
     return 0
   fi

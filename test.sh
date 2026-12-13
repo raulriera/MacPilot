@@ -1831,20 +1831,20 @@ mp() { macpilot "$@" 2>&1; }
 # Status
 out="$(macpilot)"
 assert_eq "status: starts with the banner from README.md" "$(sed -n 2p "$MACPILOT_DIR/README.md")" "$(printf '%s\n' "$out" | sed -n 1p)"
-assert_eq "status: a job that never ran, not installed" "1" "$(printf '%s\n' "$out" | grep -c '^  [^ ]* hello  *daily 07:30  *never  *- (not installed)$')"
-assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | grep -c '^  [^ ]* sweep  *every 30m ')"
+assert_eq "status: a job that never ran, not installed" "1" "$(printf '%s\n' "$out" | grep -c '^   [^ ]* hello  *daily 07:30  *never  *-  not scheduled yet: ./install.sh$')"
+assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | grep -c '^   [^ ]* sweep  *every 30m ')"
 mkdir -p "$mc/logs"
 printf '%s\n' "[2026-12-11 07:30:02] OK (turns: 1/10)" "answer" "---" "[2026-12-12 07:30:09] FAILED (exit 1)" > "$mc/logs/hello.log"
 env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/lib/schedule.sh" plist hello > "$mc/home/Library/LaunchAgents/com.macpilot.hello.plist"
 touch -t 202612120730.09 "$mc/logs/hello.log"
-assert_eq "status: the last result and its time, once installed" "1" "$(macpilot | grep -c '^  [^ ]* hello  *daily 07:30  *2026-12-12 07:30  *FAILED$')"
+assert_eq "status: the last result and its time, once installed" "1" "$(macpilot | grep -c '^   [^ ]* hello  *daily 07:30  *2026-12-12 07:30  *FAILED$')"
 # A later run that skipped the model: launchd kept its output, the log has nothing new
 echo "Unchanged since the last check-in." > "$mc/logs/hello.out"; touch -t 202612131015.00 "$mc/logs/hello.out"
 assert_eq "status: a run that skipped the model is still the last run" "1" \
-  "$(macpilot | grep -c '^  [^ ]* hello  *daily 07:30  *2026-12-13 10:15  *FAILED on 2026-12-12$')"
+  "$(macpilot | grep -c '^   [^ ]* hello  *daily 07:30  *2026-12-13 10:15  *FAILED on 2026-12-12$')"
 rm -f "$mc/logs/hello.out"
 mkdir -p "$mc/inbox"; printf '#!/bin/sh\n# MacPilot proposal from improve, 2026-12-12 05:00\n# Apply the proposed changes\ntouch "%s/applied"\n' "$mc" > "$mc/inbox/improve-1.sh"
-assert_eq "status: counts what is waiting" "1" "$(macpilot | grep -c '^  Proposals 1 ')"
+assert_eq "status: counts what is waiting" "1" "$(macpilot | grep -c '^   Proposals 1 ')"
 
 # STOP: the command keeps working, a job does not
 assert_ok "stop: creates STOP" macpilot sh -c 'sh "$0" stop >/dev/null && test -e "$1/STOP"' "$mc/bin/macpilot" "$mc"
@@ -1929,8 +1929,8 @@ rm -f "$mc/config/.env"
 assert_eq "doctor: a missing runner" "1" "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" MACPILOT_RUNNER=nosuchrunner sh "$mc/bin/macpilot" doctor | grep -c 'FIX   runner not found on PATH: nosuchrunner')"
 
 # help
-assert_eq "help: lists every command" "12" "$(cmd help | grep -c '^  macpilot')"
-assert_eq "help: lists the docs pages as topics" "1" "$(cmd help | grep -c '^  polling  *Polling$')"
+assert_eq "help: lists every command" "12" "$(cmd help | grep -c '^   macpilot')"
+assert_eq "help: lists the docs pages as topics" "1" "$(cmd help | grep -c '^   polling  *Polling$')"
 assert_eq "help TOPIC: prints that page" "# Polling" "$(cmd help polling | sed -n 1p)"
 assert_fail "help: an unknown topic fails" cmd help nope
 assert_fail "an unknown command fails" cmd frobnicate
