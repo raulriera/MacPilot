@@ -8,6 +8,7 @@
 #   macpilot                 status: every job, its last run, what is waiting
 #   macpilot run LABEL       run a job now, here, with its schedule line's variables
 #   macpilot logs LABEL [N]  the last N lines of its log (default 40)
+#   macpilot reports [LABEL] the newest reports, or a job's newest report in full
 #   macpilot inbox           the proposals waiting for you
 #   macpilot show NAME       print one proposal
 #   macpilot approve NAME    move it to approved/ (only from a terminal)
@@ -161,6 +162,45 @@ show_log() {
   shown=true
 }
 
+# newest_reports [LABEL] — the report files in reports/, newest first; with a
+# label, only that job's (they are named LABEL-<date>.md)
+newest_reports() {
+  # shellcheck disable=SC2012
+  if [ -n "${1:-}" ]; then
+    ls -t "$MACPILOT_REPORTS/$1"-[0-9]*.md 2>/dev/null || true
+  else
+    ls -t "$MACPILOT_REPORTS"/*.md 2>/dev/null || true
+  fi
+}
+
+# report_line FILE — one line on a report: its name, when it was written, and
+# its first line of text under the title
+report_line() {
+  echo "$(paint cyan "$(basename "$1" .md)")  $(paint dim "$(date -r "$1" '+%Y-%m-%d %H:%M')")"
+  echo "    $(grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-160)"
+}
+
+reports() {
+  if [ -n "${1:-}" ]; then
+    case "$1" in */*|.*) die "not a job's label: $1" ;; esac
+    _file="$(newest_reports "$1" | head -1)"
+    [ -n "$_file" ] || die "no report from $1 in reports/"
+    heading "--- reports/$(basename "$_file"), $(date -r "$_file" '+%Y-%m-%d %H:%M') ---"
+    paint_page < "$_file"
+    return 0
+  fi
+  _files="$(newest_reports | head -10)"
+  if [ -z "$_files" ]; then
+    paint dim "No reports yet."
+    echo ""
+    return 0
+  fi
+  printf '%s\n' "$_files" | while IFS= read -r _file; do report_line "$_file"; done
+  echo ""
+  paint dim "macpilot reports LABEL prints a job's newest report in full"
+  echo ""
+}
+
 status() {
   banner
   echo ""
@@ -187,6 +227,12 @@ status() {
   echo "Proposals waiting: $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")   $(paint dim "(macpilot inbox)")"
   echo "Approved, not run yet: $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")"
   echo "Requests waiting: $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
+  _file="$(newest_reports | head -1)"
+  if [ -n "$_file" ]; then
+    echo ""
+    echo "$(paint bold "Newest report")   $(paint dim "(macpilot reports)")"
+    report_line "$_file"
+  fi
 }
 
 inbox() {
@@ -392,6 +438,7 @@ case "${1:-status}" in
     show_log "$2" err "${3:-40}" "errors"
     [ "$shown" = true ] || echo "No log yet for $2."
     ;;
+  reports) reports "${2:-}" ;;
   inbox)   inbox ;;
   show)    _file="$(proposal "${2:-}")" || exit 1; cat "$_file" ;;
   approve) approve "${2:-}" ;;

@@ -266,6 +266,7 @@ bin/macpilot inbox           # proposals waiting; then show, approve or reject N
 bin/macpilot stop            # hold every agent; resume lets them run again
 bin/macpilot new NAME        # start your own agent: script, skill and schedule line
 bin/macpilot doctor          # check the setup and say what to fix
+bin/macpilot reports [LABEL] # the newest reports, or one job's newest in full
 bin/macpilot help TOPIC      # a page from docs/, such as polling or drop-folder
 ```
 

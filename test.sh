@@ -1929,16 +1929,33 @@ rm -f "$mc/config/.env"
 assert_eq "doctor: a missing runner" "1" "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" MACPILOT_RUNNER=nosuchrunner sh "$mc/bin/macpilot" doctor | grep -c 'FIX   runner not found on PATH: nosuchrunner')"
 
 # help
-assert_eq "help: lists every command" "11" "$(cmd help | grep -c '^macpilot')"
+assert_eq "help: lists every command" "12" "$(cmd help | grep -c '^macpilot')"
 assert_eq "help: lists the docs pages as topics" "1" "$(cmd help | grep -c '^  polling  *Polling$')"
 assert_eq "help TOPIC: prints that page" "# Polling" "$(cmd help polling | sed -n 1p)"
 assert_fail "help: an unknown topic fails" cmd help nope
 assert_fail "an unknown command fails" cmd frobnicate
 
+# reports
+assert_eq "reports: none yet" "No reports yet." "$(cmd reports)"
+assert_eq "status: no report line without a report" "0" "$(cmd | grep -c 'Newest report')"
+mkdir -p "$mc/reports"
+printf '# Hello\n\nNothing much today.\n' > "$mc/reports/hello-20261211.md"; touch -t 202612110800.00 "$mc/reports/hello-20261211.md"
+printf '# Hello\n\nThe second one.\nMore.\n' > "$mc/reports/hello-20261212.md"; touch -t 202612120800.00 "$mc/reports/hello-20261212.md"
+printf '# Other\n\nFrom another job.\n' > "$mc/reports/hello-work-20261213.md"; touch -t 202612130800.00 "$mc/reports/hello-work-20261213.md"
+assert_eq "reports: newest first, with when and the first line" \
+  "hello-work-20261213  2026-12-13 08:00|From another job.|hello-20261212  2026-12-12 08:00|The second one." \
+  "$(cmd reports | sed -n '1,4p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
+assert_eq "reports LABEL: that job's newest, in full" "--- reports/hello-20261212.md, 2026-12-12 08:00 ---|# Hello||The second one.|More." \
+  "$(cmd reports hello | tr '\n' '|' | sed 's/|$//')"
+assert_fail "reports LABEL: a job with none fails" cmd reports sweep
+assert_fail "reports LABEL: a path is not a label" cmd reports ../config
+assert_eq "status: the newest report and its first line" "hello-work-20261213  2026-12-13 08:00|From another job." \
+  "$(cmd | sed -n '/Newest report/,$p' | sed -n '2,3p' | sed 's/^ *//' | tr '\n' '|' | sed 's/|$//')"
+
 # colour: none when the output is not a terminal, and the same text when it is
 esc="$(printf '\033')"
 strip() { sed "s/$esc\[[0-9;]*m//g"; }
-for view in "" doctor inbox help "help polling" "logs sweep"; do
+for view in "" doctor inbox reports "reports hello" help "help polling" "logs sweep"; do
   # shellcheck disable=SC2086
   plain="$(cmd $view 2>&1 || true)"
   # shellcheck disable=SC2086
