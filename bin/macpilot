@@ -34,6 +34,10 @@
 # At a terminal the output is coloured, all of it through paint (see Paint in
 # lib/macpilot.sh): green is fine, yellow is worth a look, red needs doing,
 # dim is detail. Piped or redirected it is the same text with no colour.
+#
+# At a terminal each view also starts at the top of an empty screen, so what
+# you see is only the last command's. What was there is in the scrollback,
+# not erased (see fresh_screen).
 
 # Called through a link (ln -s .../bin/macpilot ~/.local/bin/): start again
 # from the real file, because the library finds MacPilot from $0.
@@ -55,6 +59,7 @@ die() {
 }
 
 banner() {
+  fresh_screen
   paint cyan "$(awk '/^```/ { n++; next } n == 1 { print } n > 1 { exit }' "$MACPILOT_DIR/README.md" 2>/dev/null || true)"
   echo ""
 }
@@ -70,9 +75,13 @@ banner() {
 # How wide to draw: the terminal's width up to 120 columns, 80 anywhere else.
 # A box is one column narrower, and its text four narrower than that.
 width=80
+height=0
 if [ -t 1 ]; then
   # Asked of the terminal itself: inside $(...) standard output is a pipe
-  width="$(stty size 2>/dev/null < /dev/tty | cut -d ' ' -f 2)"
+  _size="$(stty size 2>/dev/null < /dev/tty || true)"
+  height="${_size% *}"
+  width="${_size#* }"
+  case "$height" in ""|*[!0-9]*) height=0 ;; esac
   case "$width" in ""|*[!0-9]*) width=80 ;; esac
   [ "$width" -le 120 ] || width=120
   [ "$width" -ge 40 ] || width=40
@@ -81,6 +90,18 @@ inner=$((width - 5))
 edge="$(paint cyan "│")"
 # So that " -~" below means the printable ASCII characters and nothing else
 LC_COLLATE=C
+
+# fresh_screen — moves what is on the screen up into the scrollback and puts
+# the cursor at the top. It does so with line breaks, never by clearing, so
+# nothing is lost. The first thing a view prints calls it and later calls do
+# nothing; a command that only answers with a line, or fails, does not call it
+# and leaves the screen alone. Nothing happens away from a terminal.
+fresh_screen() {
+  [ "$height" -gt 1 ] && [ "${TERM:-dumb}" != dumb ] || return 0
+  printf '%*s' $((height - 1)) '' | tr ' ' '\n'
+  printf '\033[H'
+  height=0
+}
 
 # chars TEXT — sets _chars to its length in characters, which is not its
 # length in bytes once it holds a mark or an accent
@@ -108,6 +129,7 @@ box() {
     _hint=" $2 ─"
   fi
   [ "$_fill" -ge 1 ] || _fill=1
+  fresh_screen
   echo ""
   # ${_hint}, in braces: without them a shell in a UTF-8 locale takes the first
   # byte of the corner as part of the variable's name
@@ -581,6 +603,7 @@ help() {
   _page="$MACPILOT_DIR/docs/$1.md"
   [ "$1" != overview ] || _page="$MACPILOT_DIR/docs/README.md"
   [ -f "$_page" ] || die "no topic named $1 (macpilot help lists them)"
+  fresh_screen
   paint_page < "$_page"
 }
 
@@ -598,7 +621,7 @@ case "${1:-status}" in
     ;;
   reports) reports "${2:-}" ;;
   inbox)   inbox ;;
-  show)    _file="$(proposal "${2:-}")" || exit 1; cat "$_file" ;;
+  show)    _file="$(proposal "${2:-}")" || exit 1; fresh_screen; cat "$_file" ;;
   approve) approve "${2:-}" ;;
   reject)  reject "${2:-}" ;;
   stop)    touch "$MACPILOT_DIR/STOP"; echo "$(paint red "STOP is on:") no agent runs until macpilot resume." ;;

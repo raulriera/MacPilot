@@ -1983,6 +1983,24 @@ assert_eq "layout: every line of every box is one column short of the screen" "7
 assert_eq "colour: a failed line in a log is red" "1" \
   "$(CLICOLOR_FORCE=1 cmd_env logs hello | grep -c "$esc\[31m\[2026-12-12 07:30:09\] FAILED")"
 
+# A view at a terminal starts at the top of an empty screen: one line break
+# less than the terminal has rows, then the cursor home, once, and no erasing
+on_screen() {
+  script -q /dev/null env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" TERM="$screen_term" MACPILOT_RUNNER=myrunner \
+    sh -c 'stty rows 30 cols 100; exec sh "$@"' sh "$mc/bin/macpilot" "$@" < /dev/null 2>&1 | tr -d '\r'
+}
+screen_term=xterm
+for view in "" doctor inbox reports help "help polling" "logs hello"; do
+  # shellcheck disable=SC2086
+  seen="$(on_screen $view)"
+  assert_eq "screen: ${view:-status} starts at the top of an empty one" "29 1 0" \
+    "$(printf '%s\n' "$seen" | awk -v e="$esc" 'index($0, e "[H") { print NR - 1; exit }') $(printf '%s' "$seen" | grep -cF "$esc[H") $(printf '%s' "$seen" | grep -cE "$esc\[[0-9]*J" || true)"
+done
+assert_eq "screen: a command that fails leaves it alone" "0" "$(on_screen logs nosuch | grep -cF "$esc[H" || true)"
+screen_term=dumb
+assert_eq "screen: a dumb terminal is left alone" "0" "$(on_screen inbox | grep -cF "$esc[H" || true)"
+assert_eq "screen: piped output is left alone" "0" "$(CLICOLOR_FORCE=1 cmd_env inbox | grep -cF "$esc[H" || true)"
+
 # ============================================================
 # Summary
 # ============================================================

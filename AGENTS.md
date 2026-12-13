@@ -151,7 +151,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 
 ## The macpilot command
 
-`bin/macpilot` is for the user at a terminal, not for agents: never call it from an agent's script. It only wraps what exists (`lib/schedule.sh`, the queue folders, `STOP`, `docs/`), so a new feature gets a subcommand only when the user would otherwise have to remember a path. Its list of commands is the comment at the top of the file, which `macpilot help` prints, and its banner is read from `README.md`. All its colour comes from `paint` in the library, and piped output must stay the same text without it. It is the one program that runs while `STOP` exists (see Kill switch in `lib/macpilot.sh`); never give an agent that exception. `approve` must keep refusing to run without a terminal.
+`bin/macpilot` is for the user at a terminal, not for agents: never call it from an agent's script. It only wraps what exists (`lib/schedule.sh`, the queue folders, `STOP`, `docs/`), so a new feature gets a subcommand only when the user would otherwise have to remember a path. Its list of commands is the comment at the top of the file, which `macpilot help` prints, and its banner is read from `README.md`. All its colour comes from `paint` in the library, and piped output must stay the same text without it. A view starts on an empty screen through `fresh_screen`, which `box` and `banner` call; a command that answers with one line, or fails, leaves the screen alone. It is the one program that runs while `STOP` exists (see Kill switch in `lib/macpilot.sh`); never give an agent that exception. `approve` must keep refusing to run without a terminal.
 
 ## Adding an agent
 
