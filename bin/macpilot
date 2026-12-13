@@ -59,7 +59,16 @@ banner() {
   echo ""
 }
 
-# How wide to draw: the terminal's width up to 100 columns, 80 anywhere else
+# --- Boxes ---
+# Every view is drawn the same way: one box for each subject, a blank line
+# between boxes, and inside a box only rows of the box's own width. A box
+# opens with box, closes with end_box, and holds entries (entry), a table's
+# rows (row) or a text (lines), with divider between its parts. Nothing is
+# printed between box and end_box in any other way, so the right edge is
+# always straight.
+
+# How wide to draw: the terminal's width up to 120 columns, 80 anywhere else.
+# A box is one column narrower, and its text four narrower than that.
 width=80
 if [ -t 1 ]; then
   # Asked of the terminal itself: inside $(...) standard output is a pipe
@@ -68,61 +77,105 @@ if [ -t 1 ]; then
   [ "$width" -le 120 ] || width=120
   [ "$width" -ge 40 ] || width=40
 fi
+inner=$((width - 5))
+edge="$(paint dim "│")"
+# So that " -~" below means the printable ASCII characters and nothing else
+LC_COLLATE=C
 
-# Everything under a section is indented three columns, which puts it under
-# the section's title. A line that belongs to the one above it gets two more.
-#
-# section TITLE [HINT] — starts a part of the output: a blank line, then a
-# rule across the screen with the title at its left and, at its right, the
-# command that says more about this part
-section() {
-  _fill=$((width - ${#1} - 5))
-  _hint=""
-  if [ -n "${2:-}" ]; then
-    _fill=$((_fill - ${#2} - 4))
-    _hint=" $2 ──"
-  fi
-  [ "$_fill" -ge 2 ] || _fill=2
-  echo ""
-  echo "$(paint dim "──") $(paint bold "$1") $(paint dim "$(printf '%*s' "$_fill" '' | sed 's/ /─/g')$_hint")"
-}
-
-# wrap — text on stdin, folded at spaces to fit the screen and indented
-wrap() {
-  fold -s -w $((width - 5)) | sed -e 's/ *$//' -e 's/^/   /'
-}
-
-# paint_result TEXT — a job's last result, coloured by what it says
-paint_result() {
+# chars TEXT — sets _chars to its length in characters, which is not its
+# length in bytes once it holds a mark or an accent
+chars() {
   case "$1" in
-    FAILED*)              paint red "$1" ;;
-    held*)                paint yellow "$1" ;;
-    ok*)                  paint green "$1" ;;
-    *)                    paint dim "$1" ;;
+    *[!\ -~]*) _chars="$(printf '%s' "$1" | LC_ALL=en_US.UTF-8 wc -m | tr -d ' ')" ;;
+    *)         _chars="${#1}" ;;
   esac
 }
 
-# paint_count NUMBER — a count of things waiting: yellow when there are any
-paint_count() {
-  if [ "$1" -gt 0 ]; then paint yellow "$1"; else paint dim "$1"; fi
+# rule COUNT — that many columns of line
+rule() {
+  printf '%*s' "$1" '' | sed 's/ /─/g'
 }
 
-# paint_log — a log on stdin: the time of each line dim, and the lines that
-# record a result in that result's colour
-paint_log() {
-  if [ "$MACPILOT_COLOR" != true ]; then
-    cat
-    return 0
+# box TITLE [HINT] — a blank line, then the top of a box: the title at its
+# left and, at its right, the command that says more about this subject
+box() {
+  chars "$1"
+  _fill=$((width - _chars - 6))
+  _hint=""
+  if [ -n "${2:-}" ]; then
+    chars "$2"
+    _fill=$((_fill - _chars - 3))
+    _hint=" $2 ─"
   fi
-  awk -v e="$(printf '\033')" '
-    /^\[[0-9-]+ [0-9:]+\] FAILED/    { print e "[31m" $0 e "[0m"; next }
-    /^\[[0-9-]+ [0-9:]+\] OK/        { print e "[32m" $0 e "[0m"; next }
-    /^\[[0-9-]+ [0-9:]+\] STOP file/ { print e "[33m" $0 e "[0m"; next }
-    /^\[[0-9-]+ [0-9:]+\]/           { print e "[2m" substr($0, 1, 21) e "[0m" substr($0, 22); next }
-    { print }'
+  [ "$_fill" -ge 1 ] || _fill=1
+  echo ""
+  printf '%s %s %s\n' "$(paint dim "┌─")" "$(paint bold "$1")" "$(paint dim "$(rule "$_fill")$_hint┐")"
 }
 
-# paint_page — a page of markdown on stdin: headings bold, code blocks dim
+# divider — a line across the box, between two of its parts
+divider() {
+  printf '%s\n' "$(paint dim "├$(rule $((width - 3)))┤")"
+}
+
+end_box() {
+  printf '%s\n' "$(paint dim "└$(rule $((width - 3)))┘")"
+}
+
+# row PLAIN [PAINTED] — one line of the box. PAINTED is the same text with
+# colour in it; the padding is worked out from PLAIN, so colour codes never
+# move the right edge. A line too long for the box is cut, without colour.
+row() {
+  _plain="$1"
+  _shown="${2:-$1}"
+  chars "$_plain"
+  if [ "$_chars" -gt "$inner" ]; then
+    _plain="$(printf '%s' "$_plain" | LC_ALL=en_US.UTF-8 cut -c "1-$inner")"
+    _shown="$_plain"
+    _chars="$inner"
+  fi
+  printf '%s %s%*s %s\n' "$edge" "$_shown" $((inner - _chars)) '' "$edge"
+}
+
+# entry WIDTH HEAD TEXT [HEAD_STYLE] [TEXT_STYLE] — a heading in a column
+# WIDTH wide and a text beside it, folded at spaces to fit the box, its later
+# lines under its first. With WIDTH 0 and no heading it is a paragraph.
+entry() {
+  [ -n "$3" ] || return 0
+  _head="$(printf '%-*s' "$1" "$2")"
+  _head_style="${4:-}"
+  _text_style="${5:-}"
+  printf '%s\n' "$3" | expand | LC_ALL=en_US.UTF-8 fold -s -w $((inner - $1)) | sed 's/ *$//' |
+    while IFS= read -r _text; do
+      _left="$_head"
+      _right="$_text"
+      [ -z "$_head_style" ] || [ "$1" -eq 0 ] || _left="$(paint "$_head_style" "$_head")"
+      [ -z "$_text_style" ] || [ -z "$_text" ] || _right="$(paint "$_text_style" "$_text")"
+      row "$_head$_text" "$_left$_right"
+      _head="$(printf '%*s' "$1" '')"
+    done
+}
+
+# lines KIND — a text on stdin, each line an entry in the colour its kind
+# gives it. log: a line that records a result in that result's colour.
+# page (markdown): headings bold, code blocks dim.
+lines() {
+  _code=false
+  while IFS= read -r _line || [ -n "$_line" ]; do
+    _style=""
+    case "$1:$_line" in
+      log:"["*"] FAILED"*)    _style=red ;;
+      log:"["*"] OK"*)        _style=green ;;
+      log:"["*"] STOP file"*) _style=yellow ;;
+      page:'```'*)            _style=dim; if [ "$_code" = true ]; then _code=false; else _code=true; fi ;;
+      page:"#"*)              _style=bold ;;
+      page:*)                 [ "$_code" = false ] || _style=dim ;;
+    esac
+    if [ -n "$_line" ]; then entry 0 "" "$_line" "" "$_style"; else row ""; fi
+  done
+}
+
+# paint_page — a page of markdown on stdin, as it is: headings bold, code
+# blocks dim. For a page from docs/, whose diagrams must keep their width.
 paint_page() {
   if [ "$MACPILOT_COLOR" != true ]; then
     cat
@@ -184,8 +237,9 @@ last_run() {
 # show_log LABEL KIND LINES TITLE — the end of one of the job's log files
 show_log() {
   [ -s "$MACPILOT_LOGS/$1.$2" ] || return 0
-  section "$4" "logs/$1.$2"
-  tail -n "$3" "$MACPILOT_LOGS/$1.$2" | paint_log
+  box "$4" "logs/$1.$2"
+  tail -n "$3" "$MACPILOT_LOGS/$1.$2" | lines log
+  end_box
   shown=true
 }
 
@@ -200,11 +254,12 @@ newest_reports() {
   fi
 }
 
-# report_line FILE — one line on a report: its name, when it was written, and
-# its first line of text under the title
-report_line() {
-  echo "   $(paint cyan "$(basename "$1" .md)")  $(paint dim "$(date -r "$1" '+%Y-%m-%d %H:%M')")"
-  grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-300 | wrap
+# report_entry FILE — a report in short: its name, when it was written, and
+# what it says, which is its first line of text under the title
+report_entry() {
+  entry 10 "Report" "$(basename "$1" .md)" "" cyan
+  entry 10 "Written" "$(date -r "$1" '+%Y-%m-%d %H:%M')"
+  entry 10 "Says" "$(grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-300)"
 }
 
 reports() {
@@ -212,93 +267,135 @@ reports() {
     case "$1" in */*|.*) die "not a job's label: $1" ;; esac
     _file="$(newest_reports "$1" | head -1)"
     [ -n "$_file" ] || die "no report from $1 in reports/"
-    section "$(basename "$_file" .md)" "$(date -r "$_file" '+%Y-%m-%d %H:%M')"
-    paint_page < "$_file"
+    box "$(basename "$_file" .md)" "$(date -r "$_file" '+%Y-%m-%d %H:%M')"
+    lines page < "$_file"
+    end_box
     return 0
   fi
+  box "Reports" "macpilot reports LABEL"
   _files="$(newest_reports | head -10)"
   if [ -z "$_files" ]; then
-    paint dim "No reports yet."
-    echo ""
-    return 0
+    entry 0 "" "No reports yet." "" dim
+  else
+    _first=true
+    while IFS= read -r _file; do
+      [ "$_first" = true ] || divider
+      _first=false
+      report_entry "$_file"
+    done <<FILES
+$_files
+FILES
   fi
-  section "Reports" "macpilot reports LABEL"
-  printf '%s\n' "$_files" | while IFS= read -r _file; do report_line "$_file"; done
+  end_box
 }
 
 status() {
-  banner
-  echo ""
-  _pings="$(daily_count pings)"
-  if [ "$_pings" -ge "${MACPILOT_PING_CAP:-5}" ]; then _pings="$(paint yellow "$_pings of ${MACPILOT_PING_CAP:-5}")"; else _pings="$_pings of ${MACPILOT_PING_CAP:-5}"; fi
+  box "MacPilot"
   if [ -e "$MACPILOT_DIR/STOP" ]; then
-    echo "   $(paint red "■ STOP is on:") no agent runs $(paint dim "(macpilot resume)")  $(paint dim "·")  notifications today $_pings"
+    entry 16 "Agents" "■ STOP is on: no agent runs (macpilot resume)" "" red
   else
-    echo "   $(paint green "● Running")  $(paint dim "·")  notifications today $_pings"
+    entry 16 "Agents" "● Running" "" green
   fi
+  _pings="$(daily_count pings)"
+  _style=""
+  [ "$_pings" -lt "${MACPILOT_PING_CAP:-5}" ] || _style=yellow
+  entry 16 "Notifications" "$_pings of ${MACPILOT_PING_CAP:-5} today" "" "$_style"
+  end_box
 
-  section "Jobs" "macpilot run LABEL"
+  box "Jobs" "macpilot run LABEL"
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
-    echo "   No config/schedule yet. Start with: cp config/schedule.example config/schedule"
+    entry 0 "" "No config/schedule yet. Start with: cp config/schedule.example config/schedule"
   else
     _jobs="$(schedule jobs)" || exit 1
-    [ -n "$_jobs" ] || echo "   $(paint dim "No jobs in config/schedule yet.")"
-    # Each column is as wide as its longest entry
-    _wide_label=0
-    _wide_when=0
-    while IFS='|' read -r _label _script _when; do
-      [ "${#_label}" -le "$_wide_label" ] || _wide_label="${#_label}"
-      [ "${#_when}" -le "$_wide_when" ] || _wide_when="${#_when}"
-    done <<JOBS
+    if [ -z "$_jobs" ]; then
+      entry 0 "" "No jobs in config/schedule yet." "" dim
+    else
+      # Each column is as wide as its longest entry, its heading included
+      _table=""
+      _w1=3 _w2=4 _w3=8 _w4=6
+      while IFS='|' read -r _label _script _when; do
+        [ -n "$_label" ] || continue
+        _last="$(last_run "$_label")"
+        _ran="${_last%%|*}"
+        _result="${_last#*|}"
+        # In config/schedule but not loaded into launchd: it runs only by hand
+        _loaded="yes"
+        [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _loaded="no: ./install.sh"
+        [ "${#_label}" -le "$_w1" ] || _w1="${#_label}"
+        [ "${#_when}" -le "$_w2" ] || _w2="${#_when}"
+        [ "${#_ran}" -le "$_w3" ] || _w3="${#_ran}"
+        [ "${#_result}" -le "$_w4" ] || _w4="${#_result}"
+        _table="$_table$_label|$_when|$_ran|$_result|$_loaded
+"
+      done <<JOBS
 $_jobs
 JOBS
-    printf '%s\n' "$_jobs" | while IFS='|' read -r _label _script _when; do
-      [ -n "$_label" ] || continue
-      _last="$(last_run "$_label")"
-      _result="${_last#*|}"
-      # The mark carries the result's colour: filled when the job has run
-      case "$_result" in
-        FAILED*) _mark="$(paint red "●")" ;;
-        held*)   _mark="$(paint yellow "●")" ;;
-        -)       _mark="$(paint dim "○")" ;;
-        *)       _mark="$(paint green "●")" ;;
-      esac
-      # In config/schedule but not loaded into launchd: it runs only by hand
-      _note=""
-      [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _note="  $(paint yellow "not scheduled yet: ./install.sh")"
-      # Padded before it is painted, so the colour codes do not shift the columns
-      echo "   $_mark $(paint cyan "$(printf '%-*s' "$_wide_label" "$_label")")  $(printf '%-*s' "$_wide_when" "$_when")  $(paint dim "$(printf '%-16s' "${_last%%|*}")")  $(paint_result "$_result")$_note"
-    done
+      _head="$(printf '  %-*s   %-*s   %-*s   %-*s   %s' "$_w1" JOB "$_w2" WHEN "$_w3" "LAST RUN" "$_w4" RESULT SCHEDULED)"
+      row "$_head" "$(paint bold "$_head")"
+      divider
+      while IFS='|' read -r _label _when _ran _result _loaded; do
+        [ -n "$_label" ] || continue
+        # The mark carries the result's colour: filled when the job has run
+        case "$_result" in
+          FAILED*) _mark="●" _style=red ;;
+          held*)   _mark="●" _style=yellow ;;
+          -)       _mark="○" _style=dim ;;
+          *)       _mark="●" _style=green ;;
+        esac
+        _note=dim
+        [ "$_loaded" = yes ] || _note=yellow
+        # Padded before it is painted, so the colour codes do not shift the columns
+        _label="$(printf '%-*s' "$_w1" "$_label")"
+        _when="$(printf '%-*s' "$_w2" "$_when")"
+        _ran="$(printf '%-*s' "$_w3" "$_ran")"
+        _result="$(printf '%-*s' "$_w4" "$_result")"
+        row "$_mark $_label   $_when   $_ran   $_result   $_loaded" \
+          "$(paint "$_style" "$_mark") $(paint cyan "$_label")   $_when   $(paint dim "$_ran")   $(paint "$_style" "$_result")   $(paint "$_note" "$_loaded")"
+      done <<TABLE
+$_table
+TABLE
+    fi
   fi
+  end_box
 
-  section "Waiting for you" "macpilot inbox"
-  echo "   Proposals $(paint_count "$(count_files "$MACPILOT_INBOX" '*.sh')")  $(paint dim "·")  Approved, not run yet $(paint_count "$(count_files "$MACPILOT_APPROVED" '*.sh')")  $(paint dim "·")  Requests $(paint_count "$(count_files "$MACPILOT_REQUESTS" '*.txt')")"
+  box "Waiting for you" "macpilot inbox"
+  waiting "Proposals" "$(count_files "$MACPILOT_INBOX" '*.sh')"
+  waiting "Approved, not run yet" "$(count_files "$MACPILOT_APPROVED" '*.sh')"
+  waiting "Requests" "$(count_files "$MACPILOT_REQUESTS" '*.txt')"
+  end_box
 
   _file="$(newest_reports | head -1)"
   if [ -n "$_file" ]; then
-    section "Newest report" "macpilot reports"
-    report_line "$_file"
+    box "Newest report" "macpilot reports"
+    report_entry "$_file"
+    end_box
   fi
 }
 
+# waiting WHAT NUMBER — a count of things waiting: yellow when there are any
+waiting() {
+  if [ "$2" -gt 0 ]; then entry 24 "$1" "$2" "" yellow; else entry 24 "$1" "$2" "" dim; fi
+}
+
 inbox() {
+  box "Waiting for you" "macpilot show NAME"
   _any=false
   for _file in "$MACPILOT_INBOX"/*.sh; do
     [ -f "$_file" ] || continue
-    [ "$_any" = true ] || section "Waiting for you" "macpilot show NAME"
+    [ "$_any" = false ] || divider
     _any=true
     # Line 2 says who proposed it and when, line 3 what it does
-    printf '   %s\n     %s\n     %s\n' "$(paint cyan "$(basename "$_file" .sh)")" \
-      "$(sed -n '3s/^# //p' "$_file")" "$(paint dim "$(sed -n '2s/^# MacPilot proposal //p' "$_file")")"
+    entry 11 "Proposal" "$(basename "$_file" .sh)" "" cyan
+    entry 11 "Does" "$(sed -n '3s/^# //p' "$_file")"
+    entry 11 "Proposed" "$(sed -n '2s/^# MacPilot proposal //p' "$_file")"
   done
   if [ "$_any" = true ]; then
-    echo ""
-    paint dim "   macpilot show NAME, then macpilot approve NAME or macpilot reject NAME"
-    echo ""
+    divider
+    entry 0 "" "macpilot show NAME, then macpilot approve NAME or macpilot reject NAME" "" dim
   else
-    paint dim "Nothing is waiting."
-    echo ""
+    entry 0 "" "Nothing is waiting." "" dim
   fi
+  end_box
 }
 
 approve() {
@@ -382,16 +479,16 @@ SKILL
 }
 
 # --- doctor ---
-# Each check prints one line. ok is fine, note is worth knowing, FIX needs
-# doing and makes the command fail.
+# Each check is one entry. ok is fine, note is worth knowing, FIX needs doing
+# and makes the command fail.
 
 fixes=0
-ok()   { echo "   $(paint green ok)    $*"; }
-note() { echo "   $(paint yellow note)  $*"; }
-fix()  { echo "   $(paint red FIX)   $*"; fixes=$((fixes + 1)); }
+ok()   { entry 7 ok "$*" green; }
+note() { entry 7 note "$*" yellow; }
+fix()  { entry 7 FIX "$*" red; fixes=$((fixes + 1)); }
 
 doctor() {
-  section "Setup"
+  box "Setup"
   if [ -f "$MACPILOT_ENV" ]; then
     case "$(stat -f '%Lp' "$MACPILOT_ENV")" in
       600) ok "config/.env exists and only you can read it" ;;
@@ -415,8 +512,9 @@ doctor() {
   if [ -n "${NTFY_TOPIC:-}" ]; then ok "phone notifications set up (NTFY_TOPIC)"; else note "NTFY_TOPIC is not set: notifications show on this Mac only"; fi
   [ -s "$MACPILOT_MEMORY/USER.md" ] || note "no memory/USER.md: a few lines about you make every agent's answers fit better"
   [ ! -e "$MACPILOT_DIR/STOP" ] || note "STOP exists: no agent runs until macpilot resume"
+  end_box
 
-  section "Schedule"
+  box "Schedule"
   if [ ! -f "$MACPILOT_DIR/config/schedule" ]; then
     fix "no config/schedule: cp config/schedule.example config/schedule, edit it, then ./install.sh"
   elif ! _labels="$(schedule labels 2>&1)"; then
@@ -436,33 +534,44 @@ doctor() {
     done
     [ -n "$_labels" ] || note "config/schedule has no jobs yet"
   fi
+  end_box
 
   if [ -n "${DROP_FOLDER:-}" ]; then
-    section "Drop folder"
+    box "Drop folder"
     if ls "$DROP_FOLDER" >/dev/null 2>&1; then ok "the folder can be read"; else fix "DROP_FOLDER is missing or macOS does not let this read it (see Drop folder in README.md)"; fi
     if is_hex64 "$DROP_SECRET"; then ok "DROP_SECRET has the right shape"; else fix "DROP_SECRET must be 64 lowercase hex characters: openssl rand -hex 32"; fi
     if [ -n "${DROP_ALLOW:-}" ]; then ok "a file may start: $DROP_ALLOW"; else note "DROP_ALLOW is empty: no file can start anything"; fi
+    end_box
   fi
 
-  echo ""
-  if [ "$fixes" -eq 0 ]; then echo "   $(paint green "Nothing to fix.")"; else echo "   $(paint red "$fixes to fix.")"; return 1; fi
+  box "Result"
+  if [ "$fixes" -eq 0 ]; then
+    entry 0 "" "Nothing to fix." "" green
+    end_box
+  else
+    entry 0 "" "$fixes to fix." "" red
+    end_box
+    return 1
+  fi
 }
 
 help() {
   if [ -z "${1:-}" ]; then
     banner
-    section "Commands"
+    box "Commands"
     # A command is the first 25 characters of its line, what it does the rest
     sed -n '/^#   macpilot /s/^#   //p' "$0" | while IFS= read -r _line; do
-      echo "   $(paint cyan "$(printf '%s' "$_line" | cut -c 1-25)")$(printf '%s' "$_line" | cut -c 26-)"
+      entry 27 "$(printf '%s' "$_line" | cut -c 1-25)" "$(printf '%s' "$_line" | cut -c 26-)" cyan
     done
-    section "Topics" "macpilot help TOPIC"
+    end_box
+    box "Topics" "macpilot help TOPIC"
     for _page in "$MACPILOT_DIR"/docs/*.md; do
       [ -f "$_page" ] || continue
       _topic="$(basename "$_page" .md)"
       [ "$_topic" != README ] || _topic="overview"
-      echo "   $(paint cyan "$(printf '%-18s' "$_topic")") $(sed -n '1s/^# //p' "$_page")"
+      entry 27 "$_topic" "$(sed -n '1s/^# //p' "$_page")" cyan
     done
+    end_box
     return 0
   fi
   case "$1" in */*|.*) die "not a topic: $1" ;; esac
