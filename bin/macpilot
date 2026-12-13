@@ -78,7 +78,7 @@ if [ -t 1 ]; then
   [ "$width" -ge 40 ] || width=40
 fi
 inner=$((width - 5))
-edge="$(paint dim "│")"
+edge="$(paint cyan "│")"
 # So that " -~" below means the printable ASCII characters and nothing else
 LC_COLLATE=C
 
@@ -109,16 +109,18 @@ box() {
   fi
   [ "$_fill" -ge 1 ] || _fill=1
   echo ""
-  printf '%s %s %s\n' "$(paint dim "┌─")" "$(paint bold "$1")" "$(paint dim "$(rule "$_fill")$_hint┐")"
+  # ${_hint}, in braces: without them a shell in a UTF-8 locale takes the first
+  # byte of the corner as part of the variable's name
+  printf '%s %s %s\n' "$(paint cyan "┌─")" "$(paint bold "$1")" "$(paint cyan "$(rule "$_fill")${_hint}┐")"
 }
 
 # divider — a line across the box, between two of its parts
 divider() {
-  printf '%s\n' "$(paint dim "├$(rule $((width - 3)))┤")"
+  printf '%s\n' "$(paint cyan "├$(rule $((width - 3)))┤")"
 }
 
 end_box() {
-  printf '%s\n' "$(paint dim "└$(rule $((width - 3)))┘")"
+  printf '%s\n' "$(paint cyan "└$(rule $((width - 3)))┘")"
 }
 
 # row PLAIN [PAINTED] — one line of the box. PAINTED is the same text with
@@ -257,9 +259,9 @@ newest_reports() {
 # report_entry FILE — a report in short: its name, when it was written, and
 # what it says, which is its first line of text under the title
 report_entry() {
-  entry 10 "Report" "$(basename "$1" .md)" "" cyan
+  entry 10 "Report" "$(basename "$1" .md)" "" bold
   entry 10 "Written" "$(date -r "$1" '+%Y-%m-%d %H:%M')"
-  entry 10 "Says" "$(grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-300)"
+  entry 10 "Summary" "$(grep -v -e '^#' -e '^[[:space:]]*$' "$1" | head -1 | cut -c 1-300)"
 }
 
 reports() {
@@ -290,6 +292,7 @@ FILES
 }
 
 status() {
+  banner
   box "MacPilot"
   if [ -e "$MACPILOT_DIR/STOP" ]; then
     entry 16 "Agents" "■ STOP is on: no agent runs (macpilot resume)" "" red
@@ -312,7 +315,7 @@ status() {
     else
       # Each column is as wide as its longest entry, its heading included
       _table=""
-      _w1=3 _w2=4 _w3=8 _w4=6
+      _w1=3 _w2=8 _w3=8 _w4=6
       while IFS='|' read -r _label _script _when; do
         [ -n "$_label" ] || continue
         _last="$(last_run "$_label")"
@@ -320,7 +323,7 @@ status() {
         _result="${_last#*|}"
         # In config/schedule but not loaded into launchd: it runs only by hand
         _loaded="yes"
-        [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _loaded="no: ./install.sh"
+        [ -f "$launch_agents/com.macpilot.$_label.plist" ] || _loaded="no, run ./install.sh"
         [ "${#_label}" -le "$_w1" ] || _w1="${#_label}"
         [ "${#_when}" -le "$_w2" ] || _w2="${#_when}"
         [ "${#_ran}" -le "$_w3" ] || _w3="${#_ran}"
@@ -330,7 +333,7 @@ status() {
       done <<JOBS
 $_jobs
 JOBS
-      _head="$(printf '  %-*s   %-*s   %-*s   %-*s   %s' "$_w1" JOB "$_w2" WHEN "$_w3" "LAST RUN" "$_w4" RESULT SCHEDULED)"
+      _head="$(printf '  %-*s   %-*s   %-*s   %-*s   %s' "$_w1" JOB "$_w2" SCHEDULE "$_w3" "LAST RUN" "$_w4" RESULT ACTIVE)"
       row "$_head" "$(paint bold "$_head")"
       divider
       while IFS='|' read -r _label _when _ran _result _loaded; do
@@ -342,7 +345,7 @@ JOBS
           -)       _mark="○" _style=dim ;;
           *)       _mark="●" _style=green ;;
         esac
-        _note=dim
+        _note=green
         [ "$_loaded" = yes ] || _note=yellow
         # Padded before it is painted, so the colour codes do not shift the columns
         _label="$(printf '%-*s' "$_w1" "$_label")"
@@ -350,7 +353,7 @@ JOBS
         _ran="$(printf '%-*s' "$_w3" "$_ran")"
         _result="$(printf '%-*s' "$_w4" "$_result")"
         row "$_mark $_label   $_when   $_ran   $_result   $_loaded" \
-          "$(paint "$_style" "$_mark") $(paint cyan "$_label")   $_when   $(paint dim "$_ran")   $(paint "$_style" "$_result")   $(paint "$_note" "$_loaded")"
+          "$(paint "$_style" "$_mark") $(paint bold "$_label")   $_when   $_ran   $(paint "$_style" "$_result")   $(paint "$_note" "$_loaded")"
       done <<TABLE
 $_table
 TABLE
@@ -374,7 +377,7 @@ TABLE
 
 # waiting WHAT NUMBER — a count of things waiting: yellow when there are any
 waiting() {
-  if [ "$2" -gt 0 ]; then entry 24 "$1" "$2" "" yellow; else entry 24 "$1" "$2" "" dim; fi
+  if [ "$2" -gt 0 ]; then entry 24 "$1" "$2" "" yellow; else entry 24 "$1" "$2"; fi
 }
 
 inbox() {
@@ -385,7 +388,7 @@ inbox() {
     [ "$_any" = false ] || divider
     _any=true
     # Line 2 says who proposed it and when, line 3 what it does
-    entry 11 "Proposal" "$(basename "$_file" .sh)" "" cyan
+    entry 11 "Proposal" "$(basename "$_file" .sh)" "" bold
     entry 11 "Does" "$(sed -n '3s/^# //p' "$_file")"
     entry 11 "Proposed" "$(sed -n '2s/^# MacPilot proposal //p' "$_file")"
   done

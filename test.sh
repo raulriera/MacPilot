@@ -1832,10 +1832,11 @@ cells() { sed -n 's/^│ \(.*\) │$/\1/p' | sed 's/ *$//'; }
 
 # Status
 out="$(macpilot)"
-assert_eq "status: starts with the MacPilot box" "1" "$(printf '%s\n' "$out" | sed -n 2p | grep -c '^┌─ MacPilot ─')"
+assert_eq "status: starts with the banner from README.md" "$(sed -n 2p "$MACPILOT_DIR/README.md")" "$(printf '%s\n' "$out" | sed -n 1p)"
+assert_eq "status: then the MacPilot box" "1" "$(printf '%s\n' "$out" | grep -c '^┌─ MacPilot ─')"
 assert_eq "status: says agents are running" "Agents          ● Running" "$(printf '%s\n' "$out" | cells | sed -n 1p)"
-assert_eq "status: the jobs table has its headings" "  JOB     WHEN          LAST RUN   RESULT   SCHEDULED" "$(printf '%s\n' "$out" | cells | sed -n 3p)"
-assert_eq "status: a job that never ran, not installed" "○ hello   daily 07:30   never      -        no: ./install.sh" "$(printf '%s\n' "$out" | cells | sed -n 4p)"
+assert_eq "status: the jobs table has its headings" "  JOB     SCHEDULE      LAST RUN   RESULT   ACTIVE" "$(printf '%s\n' "$out" | cells | sed -n 3p)"
+assert_eq "status: a job that never ran, not installed" "○ hello   daily 07:30   never      -        no, run ./install.sh" "$(printf '%s\n' "$out" | cells | sed -n 4p)"
 assert_eq "status: every job has a row" "1" "$(printf '%s\n' "$out" | cells | grep -c '^○ sweep   every 30m ')"
 mkdir -p "$mc/logs"
 printf '%s\n' "[2026-12-11 07:30:02] OK (turns: 1/10)" "answer" "---" "[2026-12-12 07:30:09] FAILED (exit 1)" > "$mc/logs/hello.log"
@@ -1947,14 +1948,14 @@ printf '# Hello\n\nNothing much today.\n' > "$mc/reports/hello-20261211.md"; tou
 printf '# Hello\n\nThe second one.\nMore.\n' > "$mc/reports/hello-20261212.md"; touch -t 202612120800.00 "$mc/reports/hello-20261212.md"
 printf '# Other\n\nFrom another job.\n' > "$mc/reports/hello-work-20261213.md"; touch -t 202612130800.00 "$mc/reports/hello-work-20261213.md"
 assert_eq "reports: newest first, with when and the first line" \
-  "Report    hello-work-20261213|Written   2026-12-13 08:00|Says      From another job.|Report    hello-20261212|Written   2026-12-12 08:00|Says      The second one." \
+  "Report    hello-work-20261213|Written   2026-12-13 08:00|Summary   From another job.|Report    hello-20261212|Written   2026-12-12 08:00|Summary   The second one." \
   "$(cmd reports | cells | sed -n '1,6p' | tr '\n' '|' | sed 's/|$//')"
 assert_eq "reports LABEL: that job's newest, in full" "# Hello||The second one.|More." \
   "$(cmd reports hello | cells | tr '\n' '|' | sed 's/|$//')"
 assert_eq "reports LABEL: says which report and when" "1" "$(cmd reports hello | grep -c '^┌─ hello-20261212 ─.* 2026-12-12 08:00 ─┐$')"
 assert_fail "reports LABEL: a job with none fails" cmd reports sweep
 assert_fail "reports LABEL: a path is not a label" cmd reports ../config
-assert_eq "status: the newest report and its first line" "Report    hello-work-20261213|Written   2026-12-13 08:00|Says      From another job." \
+assert_eq "status: the newest report and its first line" "Report    hello-work-20261213|Written   2026-12-13 08:00|Summary   From another job." \
   "$(cmd | sed -n '/Newest report/,$p' | cells | tr '\n' '|' | sed 's/|$//')"
 
 # colour: none when the output is not a terminal, and the same text when it is
@@ -1975,6 +1976,8 @@ printf '[2026-12-12 07:30:09] FAILED (exit 1)\n' > "$mc/logs/hello.log"
 assert_eq "colour: a failed job is red" "1" \
   "$(CLICOLOR_FORCE=1 cmd_env | grep -c "$esc\[31mFAILED")"
 printf 'A line far too long for a box: %s\n' "$(printf '%0200d' 0)" >> "$mc/reports/hello-20261212.md"
+# A shell in a UTF-8 locale reads variable names differently: the output must still be whole characters
+assert_ok "layout: valid UTF-8 from a shell in a UTF-8 locale" sh -c 'LANG=en_US.UTF-8 sh "$0" | iconv -f UTF-8 -t UTF-8 >/dev/null' "$mc/bin/macpilot"
 assert_eq "layout: every line of every box is one column short of the screen" "79" \
   "$(for view in "" doctor inbox reports "reports hello" help "logs hello"; do cmd $view 2>&1; done | grep '[│┌├└]' | while IFS= read -r rule; do printf '%s' "$rule" | LC_ALL=en_US.UTF-8 wc -m | tr -d ' '; done | sort -u | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "colour: a failed line in a log is red" "1" \
