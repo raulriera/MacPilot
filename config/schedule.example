@@ -30,3 +30,9 @@ brief              | examples/brief.sh              | daily 07:30
 checkin-myapp      | examples/checkin.sh            | hourly :00,:30 8-18 | CHECKIN_COMMAND=git -C ~/Developer/MyApp status --short | CHECKIN_FOCUS=Uncommitted work left overnight
 drop               | lib/run-dropped.sh             | watch ~/Library/Mobile Documents/com~apple~CloudDocs/MacPilot
 ask                | examples/ask.sh                | hourly :20,:50
+
+# Tunes the numbers in a settings file: up to two model calls a run. As written
+# it works on its own sample. For yours, add your variables (see the top of
+# examples/tune.sh):
+#   | TUNE_DIR=~/Developer/MyApp/tuning | TUNE_FILE=app.conf | TUNE_MEASURE=sh measure.sh | TUNE_GOAL=...
+# tune             | examples/tune.sh               | daily 03:30

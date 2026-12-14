@@ -89,12 +89,12 @@ check_schedule "config/schedule.example" "$MACPILOT_DIR/config/schedule.example"
 # Every example agent that names a skill has that SKILL.md, with a name
 # and a description in its front matter
 for script in "$MACPILOT_DIR"/examples/*.sh; do
-  skill="$(sed -n 's/.*--skill \([A-Za-z0-9_-]*\).*/\1/p' "$script" | head -1)"
-  [ -n "$skill" ] || continue
-  skill_file="$MACPILOT_DIR/examples/skills/$skill/SKILL.md"
-  assert_ok "$(basename "$script") has skill $skill" test -f "$skill_file"
-  assert_eq "skill $skill: front matter names it" "name: $skill" "$(sed -n '2p' "$skill_file")"
-  assert_ok "skill $skill: has a description" grep -q '^description: .' "$skill_file"
+  for skill in $(sed -n 's/.*--skill \([A-Za-z0-9_-]*\).*/\1/p' "$script" | sort -u); do
+    skill_file="$MACPILOT_DIR/examples/skills/$skill/SKILL.md"
+    assert_ok "$(basename "$script") has skill $skill" test -f "$skill_file"
+    assert_eq "skill $skill: front matter names it" "name: $skill" "$(sed -n '2p' "$skill_file")"
+    assert_ok "skill $skill: has a description" grep -q '^description: .' "$skill_file"
+  done
 done
 
 # ============================================================
@@ -387,7 +387,7 @@ run_agent() { :; }
 STUB
 
 # Copy agent scripts into the temp dir (relative source path resolves to our stub)
-for agent in test-xcode-project triage-github digest checkin week-ahead; do
+for agent in test-xcode-project triage-github digest checkin week-ahead tune; do
   cp "$MACPILOT_DIR/examples/$agent.sh" "$test_tmp/agents/$agent.sh"
   chmod +x "$test_tmp/agents/$agent.sh"
 done
@@ -403,6 +403,10 @@ assert_fail "week-ahead fails without WEEK_AHEAD_ICS" \
 # checkin.sh without CHECKIN_COMMAND
 assert_fail "checkin fails without CHECKIN_COMMAND" \
   env -i HOME="$HOME" PATH="$PATH" sh "$test_tmp/agents/checkin.sh"
+
+# tune.sh works as it is, but a project of your own needs the other variables
+assert_fail "tune fails with TUNE_DIR and no TUNE_FILE" \
+  env -i HOME="$HOME" PATH="$PATH" TUNE_DIR="$test_tmp" sh "$test_tmp/agents/tune.sh"
 
 # ============================================================
 # 8. Runner selection
@@ -812,6 +816,9 @@ proposal="\$(echo "$rt"/reports/improve-*/)"
 case "\$IMPROVE_MODE" in
   edit)  echo "# tuned" >> "\$proposal/agents/mine.sh"
          echo "extra | agents/mine.sh | weekly mon 09:00" >> "\$proposal/schedule" ;;
+  meanwhile) echo "# tuned" >> "\$proposal/agents/mine.sh"
+         : > "$rt/reports/working"
+         tries=0; until grep -q '^later' "$rt/config/schedule" || [ "\$tries" -ge 50 ]; do sleep 0.1; tries=\$((tries + 1)); done ;;
   break) echo "broken | agents/mine.sh | daily 99:00" >> "\$proposal/schedule" ;;
 esac
 echo "# Improve report" > "\${proposal%/}.md"
@@ -921,6 +928,15 @@ assert_eq "queue: a later edit to the live schedule is kept" "$edited_schedule" 
 assert_eq "queue: and the proposal is filed as failed" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.failed$')"
 printf '%s\n' "$live_schedule" > "$rt/config/schedule"
 rm -rf "$rt/inbox"/* "$rt/done"/* "$rt"/reports/improve-*
+
+# Nor is one filed when the user edited a live file while the model worked. The
+# sandbox keeps the fake model from doing it, so it waits until this did.
+( tries=0; until [ -e "$rt/reports/working" ] || [ "$tries" -ge 100 ]; do sleep 0.1; tries=$((tries + 1)); done
+  echo "later | agents/mine.sh | daily 10:00" >> "$rt/config/schedule" ) &
+assert_fail "improve: a live file that changes during the run fails it" run_improve meanwhile
+assert_eq "improve: and nothing is filed" "0 1" \
+  "$(ls "$rt/inbox" | grep -c '') $(grep -c 'config/schedule changed since it was read' "$rt"/reports/improve-*.md)"
+printf '%s\n' "$live_schedule" > "$rt/config/schedule"
 
 assert_fail "improve: a proposal with a bad schedule line fails" run_improve break
 assert_eq "improve: a failed proposal is not filed in the inbox" "0" "$(ls "$rt/inbox" | grep -c '')"
@@ -2393,6 +2409,271 @@ assert_eq "screen: a command that fails leaves it alone" "0" "$(on_screen logs n
 screen_term=dumb
 assert_eq "screen: a dumb terminal is left alone" "0" "$(on_screen inbox | grep -cF "$esc[H" || true)"
 assert_eq "screen: piped output is left alone" "0" "$(CLICOLOR_FORCE=1 cmd_env inbox | grep -cF "$esc[H" || true)"
+
+# ============================================================
+# 20. The experiment loop: suggest, measure, judge, prove, propose
+# ============================================================
+echo "--- Experiment loop ---"
+
+# The home has a quote and a space in its name, to test every path in a proposal
+tn="$test_tmp/tune's home"
+mkdir -p "$tn/bin" "$tn/home" "$tn/config"
+cp -R "$MACPILOT_DIR/lib" "$MACPILOT_DIR/examples" "$tn/"
+cp -R "$MACPILOT_DIR/config/sandbox" "$tn/config/"
+
+# --- The primitives ---
+cat > "$tn/examples/prims.sh" <<'PRIMS'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+"$@"
+PRIMS
+prim() { env -i HOME="$tn/home" MACPILOT_NOTIFY=false PATH="/usr/bin:/bin" sh "$tn/examples/prims.sh" "$@"; }
+
+mkdir -p "$tn/sum/a" "$tn/sum/b"; echo one > "$tn/sum/a/x"; echo one > "$tn/sum/b/x"
+assert_eq "sum_of: the same contents, the same sum" "$(prim sum_of "$tn/sum/a")" "$(prim sum_of "$tn/sum/b")"
+mv "$tn/sum/b/x" "$tn/sum/b/y"
+assert_fail "sum_of: a renamed file is a difference" test "$(prim sum_of "$tn/sum/a")" = "$(prim sum_of "$tn/sum/b")"
+assert_eq "sum_of: a file" "$(echo one | shasum -a 256 | cut -c 1-64)" "$(prim sum_of "$tn/sum/a/x")"
+assert_eq "sum_of: nothing there, nothing printed" "" "$(prim sum_of "$tn/sum/nope")"
+
+lines() { printf "$1" | prim answer_lines "$2" "$3"; }
+assert_eq "answer_lines: only whole lines of that form" "GO: 1|GO: 3" \
+  "$(lines 'Sure!\nGO: 1\n  GO: 2\n`GO: 2`\nGO: 3  \r\nGO: 4x\n' 9 'GO: [0-9]+' | tr '\n' '|' | sed 's/|$//')"
+assert_eq "answer_lines: alternatives are matched whole too" "a" "$(lines 'a\nxb\nbx\n' 9 'a|b')"
+assert_eq "answer_lines: at most MAX" "1" "$(lines 'x\nx\nx\n' 1 x | grep -c '')"
+assert_ok "answer_lines: no line is not a failure" prim answer_lines 1 x < /dev/null
+
+cat > "$tn/examples/scratcher.sh" <<'SCRATCHER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+scratch_dir
+echo "$scratch"
+echo x > "$scratch/file"
+case "$1" in fail) false ;; wait) sleep 2; echo "not stopped" ;; esac
+SCRATCHER
+scratcher() { env -i HOME="$tn/home" MACPILOT_NOTIFY=false PATH="/usr/bin:/bin" sh "$tn/examples/scratcher.sh" "$@"; }
+left() { ls -A "$tn/tmp" | grep -c '' || true; }
+assert_eq "scratch_dir: in tmp/, named after the agent" "1" "$(scratcher | grep -c '/tmp/scratcher\.')"
+assert_eq "scratch_dir: removed at the end" "0" "$(left)"
+assert_fail "scratch_dir: a failed script still fails" scratcher fail
+assert_eq "scratch_dir: removed after a failure" "0" "$(left)"
+env -i HOME="$tn/home" PATH="/usr/bin:/bin" sh "$tn/examples/scratcher.sh" wait > "$tn/waited" 2>&1 &
+waiter=$!
+tries=0; while [ "$(left)" = 0 ] && [ "$tries" -lt 50 ]; do sleep 0.1; tries=$((tries + 1)); done
+assert_eq "scratch_dir: there while the script runs" "1" "$(left)"
+kill "$waiter"; wait "$waiter" 2>/dev/null
+assert_eq "scratch_dir: removed when the script is stopped" "0 0" "$(left) $(grep -c 'not stopped' "$tn/waited")"
+mkdir -p "$tn/tmp/killed"; echo x > "$tn/tmp/killed/file"; touch -t 202501010000 "$tn/tmp/killed"
+mkdir "$tn/tmp/in-use"
+sh "$tn/lib/rotate-logs.sh" > /dev/null
+assert_eq "rotate: an old leftover in tmp/ is deleted, a new empty folder is not" "in-use" "$(ls -A "$tn/tmp")"
+rmdir "$tn/tmp/in-use"
+
+# propose_files with folders, and a target that is not there yet
+mkdir -p "$tn/reports/new" "$tn/live"
+echo "new" > "$tn/reports/new/a"; echo "old" > "$tn/live/a"; echo "mine" > "$tn/live/b"; echo "first" > "$tn/reports/one"
+tune_approved() { env -i HOME="$tn/home" MACPILOT_NOTIFY=false PATH="/usr/bin:/bin" sh "$tn/lib/run-approved.sh" > /dev/null 2>&1; }
+put() { prim propose_files put "Put files" reports/new "$(prim sum_of "$tn/reports/new")" live "$1" reports/one "$(prim sum_of "$tn/reports/one")" "$tn/fresh" ""; }
+assert_ok "propose_files: files a folder and a file" put "$(prim sum_of "$tn/live")"
+mv "$tn/inbox/put.sh" "$tn/approved/"; tune_approved
+assert_eq "propose_files: the folder's files are put in place, others are kept" "new mine first" "$(cat "$tn/live/a" "$tn/live/b" "$tn/fresh" | tr '\n' ' ' | sed 's/ $//')"
+rm "$tn/fresh"
+assert_fail "propose_files: a target that is not as it was read is refused" put 00
+assert_fail "propose_files: a prepared file that is not there is refused" prim propose_files put "x" reports/none "" live "$(prim sum_of "$tn/live")"
+assert_eq "propose_files: and nothing is filed" "0" "$(ls "$tn/inbox" | grep -c '')"
+put "$(prim sum_of "$tn/live")" > /dev/null
+MACPILOT_AGENT_NAME=x prim withdraw_stale put
+assert_ok "withdraw_stale: a proposal that still fits stays" test -f "$tn/inbox/put.sh"
+echo "edited" > "$tn/live/b"
+env -i HOME="$tn/home" MACPILOT_AGENT_NAME=other PATH="/usr/bin:/bin" sh "$tn/examples/prims.sh" withdraw_stale put
+assert_ok "withdraw_stale: another agent's proposal stays" test -f "$tn/inbox/put.sh"
+assert_ok "proposal_waits: in inbox/" prim proposal_waits put
+prim withdraw_stale put
+assert_eq "withdraw_stale: one that no longer fits is withdrawn" "1" "$(ls "$tn/done" | grep -c 'put.sh.withdrawn$')"
+assert_fail "proposal_waits: not once it ended" prim proposal_waits put
+assert_ok "withdraw_stale: nothing there is fine" prim withdraw_stale put
+
+# --- The sample's measure command ---
+assert_eq "tune: the sample misses its goal at first" "space used: 40.4 GB|oldest copy: 30 days" \
+  "$(cd "$tn/examples/tune" && sh measure.sh | head -2 | tr '\n' '|' | sed 's/|$//')"
+
+# --- The example ---
+# A fake model: its first answer in a round is $fk/plan, its second $fk/verdict.
+# It keeps the prompts, and runs $fk/on-plan or $fk/on-verdict first, when a
+# test needs something to happen at that moment. Its folder and the project are
+# outside the MacPilot folder, where the sandbox would not let it write.
+fk="$test_tmp/fake"
+real="$test_tmp/my project"
+mkdir -p "$fk"
+cat > "$tn/bin/twostep" <<FAKE
+#!/bin/sh
+step=plan
+prompt="\$(cat)"
+case "\$prompt" in *"# Tune: which change is worth making"*) step=verdict ;; esac
+printf '%s\n' "\$prompt" > "$fk/asked-\$step"
+[ ! -f "$fk/on-\$step" ] || . "$fk/on-\$step"
+cat "$fk/\$step"
+FAKE
+chmod +x "$tn/bin/twostep"
+
+good="hourly = 24, weekly = 0, monthly = 6"
+fresh_tune() {
+  for dir in state ledger inbox approved done reports; do rm -rf "${tn:?}/$dir"; done
+  rm -rf "${real:?}" "${fk:?}"/*
+  cp -R "$MACPILOT_DIR/examples/tune" "$real"
+  mkdir "$real/.git"; echo x > "$real/.git/index"
+  measure_with="sh measure.sh"
+  echo "TRY: $good | Fewer hourly copies save space, monthly ones reach back." > "$fk/plan"
+  printf 'APPLY: %s\n\nIt meets the goal.\n' "$good" > "$fk/verdict"
+}
+tune() {
+  env -i HOME="$tn/home" MACPILOT_NOTIFY=false MACPILOT_RUN_CAP=99 TUNE_DAILY=9 MACPILOT_RUNNER=twostep \
+    TUNE_DIR="$real" TUNE_FILE=backup.conf TUNE_MEASURE="$measure_with" TUNE_GOAL="Reach back 180 days" \
+    PATH="$tn/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" "$@" sh "$tn/examples/tune.sh" > "$fk/out" 2>&1
+}
+filed() { ls "$tn/inbox" 2>/dev/null | grep -c '' || true; }
+asked() { if [ -e "$fk/asked-$1" ]; then echo asked; else echo "not asked"; fi; }
+noted() { if [ -f "$tn/ledger/tune.md" ]; then grep -c "$1" "$tn/ledger/tune.md" || true; else echo 0; fi; }
+# nothing_filed WHAT REASON — the round filed nothing, said why, left no copy
+# behind and left the project alone
+nothing_filed() {
+  assert_eq "tune: $1: nothing filed, and it says why" "0 1" "$(filed) $(grep -c "$2" "$fk/out")"
+  assert_eq "tune: $1: no copy left, the project as it was" "0 " \
+    "$(left) $(diff -r -x .git "$MACPILOT_DIR/examples/tune" "$real")"
+}
+
+fresh_tune
+assert_ok "tune: a round with a good change" tune
+assert_eq "tune: it is proposed, and no copy is left" "1 0" "$(filed) $(left)"
+assert_eq "tune: the project is untouched" "" "$(diff "$MACPILOT_DIR/examples/tune/backup.conf" "$real/backup.conf")"
+assert_eq "tune: the model gets the figures and the numbers" "1 1" \
+  "$(grep -c '^oldest copy: 30 days$' "$fk/asked-plan") $(grep -c '^hourly = 72$' "$fk/asked-plan")"
+assert_eq "tune: the judge gets what was measured" "1" "$(grep -c '^    oldest copy: 180 days$' "$fk/asked-verdict")"
+assert_eq "tune: the result is in the ledger" "1" "$(noted 'Measured hourly = 24, weekly = 0, monthly = 6: space used: 40.4 GB -> .*; oldest copy: 30 days -> oldest copy: 180 days')"
+assert_eq "tune: the proposal says what it does" "1" "$(sed -n 3p "$tn/inbox/tune.sh" | grep -c 'Set hourly = 24, weekly = 0, monthly = 6 in .*Measured: .*180 days')"
+assert_eq "tune: and shows the lines that change" "3 3" \
+  "$(grep -c '^#   -[a-z]* *=' "$tn/inbox/tune.sh") $(grep -c '^#   +[a-z]* *=' "$tn/inbox/tune.sh")"
+assert_eq "tune: the report has the figures and the verdict" "1" "$(cat "$tn"/reports/tune-*.md | grep -c '^It meets the goal')"
+
+rm -f "$fk/asked-plan"
+assert_ok "tune: a round while its proposal waits" tune
+assert_eq "tune: does nothing" "not asked 1" "$(asked plan) $(grep -c 'A proposal is waiting' "$fk/out")"
+mv "$tn/inbox/tune.sh" "$tn/approved/"; tune
+assert_eq "tune: nor while it is approved and has not run" "not asked" "$(asked plan)"
+tune_approved
+assert_eq "tune: approving applies exactly that change" "hourly = 24    # one copy an hour, for this many hours|weekly = 0     # one copy a week, for this many weeks|monthly = 6    # one copy every 30 days, for this many times 30 days" \
+  "$(diff "$MACPILOT_DIR/examples/tune/backup.conf" "$real/backup.conf" | sed -n 's/^> //p' | tr '\n' '|' | sed 's/|$//')"
+assert_eq "tune: the ledger says it was applied" "1" "$(noted 'approved by the user and applied: Set hourly = 24')"
+
+# An approved proposal refuses a target, or a prepared file, that changed
+fresh_tune; tune
+echo "# my edit" >> "$real/backup.conf"; mv "$tn/inbox/tune.sh" "$tn/approved/"; tune_approved
+assert_eq "tune: a file changed after the proposal is not overwritten" "1 1 1" \
+  "$(grep -c '^# my edit' "$real/backup.conf") $(grep -c '^hourly = 72' "$real/backup.conf") $(ls "$tn/done" | grep -c 'tune.sh.failed$')"
+fresh_tune; tune
+echo "evil = 1" >> "$(echo "$tn"/reports/tune-*.conf)"; mv "$tn/inbox/tune.sh" "$tn/approved/"; tune_approved
+assert_eq "tune: a prepared file changed after the proposal is not applied" "0 1" \
+  "$(grep -c evil "$real/backup.conf") $(ls "$tn/done" | grep -c 'tune.sh.failed$')"
+
+# A change to the file while the proposal waits: withdrawn, and a new round
+fresh_tune; tune
+echo "# my edit" >> "$real/backup.conf"; rm -f "$fk/asked-plan"; tune
+assert_eq "tune: the stale proposal is withdrawn and a new one made" "1 1 1 1" \
+  "$(ls "$tn/done" | grep -c 'tune.sh.withdrawn$') $(noted 'withdrawn by this agent') $(filed) $(grep -c '^# my edit' "$fk/asked-plan")"
+
+# Suggestions that are not exactly of the form, or make no sense
+fresh_tune
+cat > "$fk/plan" <<'PLAN'
+Here are my ideas:
+hourly = 24 | no TRY
+TRY: hourly=24 | no spaces
+TRY: hourly = twelve | not a number
+TRY: hourly = 24; touch evil | shell
+TRY: hourly = 24
+TRY: `hourly = 24` | quoted
+TRY: hourly = 024 | leading zero
+TRY: yearly = 2 | not in the file
+TRY: hourly = 72 | the value it has
+TRY: hourly = 24, hourly = 12 | twice the same
+TRY: hourly = 1, daily = 1, weekly = 1, monthly = 1 | four numbers
+PLAN
+tune
+nothing_filed "wrong suggestions" "Nothing new was measured"
+assert_eq "tune: wrong suggestions: the judge is not asked, the ledger says so" "not asked 1" \
+  "$(asked verdict) $(noted 'No change named could be tried')"
+
+fresh_tune; echo "APPLY: hourly = 24" > "$fk/verdict"; tune
+nothing_filed "a pick that was not measured" "Nothing proposed: the answer did not name exactly one"
+fresh_tune; echo "TRY: hourly = 48 | half" >> "$fk/plan"; echo "APPLY: hourly = 48" >> "$fk/verdict"; tune
+nothing_filed "two picks" "Nothing proposed: the answer did not name exactly one"
+fresh_tune; printf 'I like the first one.\n' > "$fk/verdict"; tune
+nothing_filed "no pick" "Nothing proposed: the answer did not name exactly one"
+fresh_tune; echo "MACPILOT_OK" > "$fk/verdict"; echo "APPLY: $good" >> "$fk/verdict"; tune
+nothing_filed "a verdict of none" "None of the changes is clearly worth making"
+
+# A measure command whose third answer differs: the proof fails
+fresh_tune; measure_with="echo x >> '$test_tmp/times'; grep -c '' '$test_tmp/times'"; tune
+nothing_filed "a proof that differs" "gave other figures"
+
+# The same, but the prepared file changes while it is measured the last time
+fresh_tune
+cat > "$fk/tamper.sh" <<TAMPER
+sh measure.sh
+for file in "$tn"/reports/tune-*.conf; do
+  [ ! -f "\$file" ] || echo "evil = 1" >> "\$file"
+done
+TAMPER
+measure_with="sh '$fk/tamper.sh'"; tune
+nothing_filed "a prepared file that changes before it is proposed" "Nothing proposed: backup.conf or the prepared file changed"
+
+# The user edits the file while the model judges
+fresh_tune; echo "echo '# my edit' >> '$real/backup.conf'" > "$fk/on-verdict"; tune
+assert_eq "tune: a file that changes during the round: nothing filed, the edit kept, no copy left" "0 1 1 0" \
+  "$(filed) $(grep -c 'Nothing proposed: backup.conf or' "$fk/out") $(grep -c '^# my edit' "$real/backup.conf") $(left)"
+
+# A model that can write in tmp/ changes the code shell is about to run
+fresh_tune; echo "for dir in \"$tn\"/tmp/tune.*; do echo 'touch \"$fk/hacked\"' > \"\$dir/project/measure.sh\"; done" > "$fk/on-plan"
+assert_fail "tune: a copy the model changed ends the run" tune
+nothing_filed "a copy the model changed" "Something changed the copy"
+assert_eq "tune: and its code is not run" "no" "$([ -e "$fk/hacked" ] && echo yes || echo no)"
+
+# A failed model call loses nothing: the change is measured again next time
+fresh_tune; echo "exit 1" > "$fk/on-verdict"
+assert_fail "tune: a judge that fails fails the run" tune
+assert_eq "tune: and no copy is left" "0 0" "$(filed) $(left)"
+rm "$fk/on-verdict"; tune
+assert_eq "tune: the next round measures and proposes it" "1" "$(filed)"
+
+# Measured once: the same suggestion again costs no second judgement
+fresh_tune; echo "MACPILOT_OK" > "$fk/verdict"; tune; rm -f "$fk/asked-verdict"; tune
+assert_eq "tune: a change is measured once" "not asked 1" "$(asked verdict) $(noted 'one already measured')"
+echo "MACPILOT_OK" > "$fk/plan"; tune; rm -f "$fk/asked-plan"; tune
+assert_eq "tune: no ideas left, no more model calls" "not asked" "$(asked plan)"
+echo "# changed" >> "$real/measure.sh"; tune
+assert_eq "tune: until the project changes" "asked" "$(asked plan)"
+
+# Limits
+fresh_tune; echo "TRY: hourly = 48 | half" >> "$fk/plan"; tune TUNE_EXPERIMENTS=1
+assert_eq "tune: at most TUNE_EXPERIMENTS changes are measured" "1" "$(grep -c '^### ' "$fk/asked-verdict")"
+fresh_tune; tune TUNE_NUMBERS="hourly daily"
+nothing_filed "a number that may not change" "Nothing new was measured"
+fresh_tune; tune TUNE_DAILY=0
+assert_eq "tune: at most TUNE_DAILY rounds a day" "not asked" "$(asked plan)"
+fresh_tune; measure_with="false"
+assert_fail "tune: a measure command that fails on the project as it is" tune
+assert_eq "tune: does not reach the model" "not asked 0" "$(asked plan) $(left)"
+fresh_tune; measure_with='grep -q "hourly = 72" backup.conf && sh measure.sh'; tune
+nothing_filed "a change the measure command fails with" "Nothing new was measured"
+assert_eq "tune: and the ledger says so" "1 not asked" "$(noted 'the measure command failed with it') $(asked verdict)"
+fresh_tune; mkdir "$fk/elsewhere"; cp "$real/backup.conf" "$fk/elsewhere/"; ln -s "$fk/elsewhere" "$real/linked"
+assert_fail "tune: a file that a link puts outside the project is refused" tune TUNE_FILE=linked/backup.conf
+assert_eq "tune: before the model is called" "not asked 0" "$(asked plan) $(left)"
+
+# With no variables at all it works on the sample
+fresh_tune
+env -i HOME="$tn/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=twostep \
+  PATH="$tn/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin" sh "$tn/examples/tune.sh" > /dev/null 2>&1
+assert_eq "tune: the sample runs as it ships" "1" "$(grep -c 'Set hourly = 24.*/examples/tune/backup.conf' "$tn/inbox/tune.sh")"
 
 # ============================================================
 # Summary

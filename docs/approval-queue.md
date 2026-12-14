@@ -24,4 +24,5 @@ flowchart TD
 - **You see it too.** `macpilot` shows the last decisions under "Decided". A report is written before you decide, so it can still say that a proposal is waiting.
 - **Only a script can propose.** The sandbox stops the model from writing to `inbox/`, `approved/` or `done/`.
 - **Only you can approve**, on the Mac. No agent and no file from your phone can do it.
-- **A proposal checks that nothing changed** since it was written before it applies anything.
+- **A proposal checks that nothing changed** before it puts a file in place, and it shows you the lines that would change.
+- **An agent can take its own proposal back** while it waits, when the file it would change has changed. It is filed in `done/`, marked withdrawn.

@@ -21,6 +21,7 @@ flowchart TD
 | [One run of an agent](agent-run.md) | What happens between the trigger and the notification |
 | [Memory and the ledger](memory.md) | How a run learns from earlier runs |
 | [The approval queue](approval-queue.md) | How anything outward waits for you |
+| [The experiment loop](experiments.md) | How an agent tries changes in a copy and proposes the one that measured best |
 | [Polling](polling.md) | How an agent checks often but calls the model rarely |
 | [Agents starting agents](starting-agents.md) | How one agent hands work to another |
 | [Requests](requests.md) | How a text waits for an agent until it is done with it |

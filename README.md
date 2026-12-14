@@ -78,6 +78,7 @@ To pause everything without uninstalling, `touch STOP` in the MacPilot directory
 | `checkin.sh` | Runs a command you choose on a schedule and notifies you only when its output needs attention | `CHECKIN_COMMAND` |
 | `dream.sh` | Distils the week's logs and reports into the shared memory file | nothing |
 | `ask.sh` | Answers a question you send from your phone (see [Drop folder](#drop-folder)) | the drop folder |
+| `tune.sh` | Looks for better numbers in a settings file by trying them, and proposes the best (see [Tuning by experiment](#tuning-by-experiment)) | nothing for its sample; `TUNE_*` for your file |
 | `example.sh` | One-line starter to check your setup | nothing |
 
 Each script lists its variables at the top. Its prompt is in `examples/skills/<name>/SKILL.md`.
@@ -124,7 +125,32 @@ Moving the file to `approved/`, or deleting it, does the same as the last two.
 
 The `approved` schedule line runs approved scripts within five minutes, or run `lib/run-approved.sh` yourself. Each runs once and ends up in `done/`.
 
-The agent finds out what you decided: its ledger gets a line saying that the proposal was applied, failed or was rejected, so it knows not to ask for the same thing again. `macpilot` shows the last three decisions under "Decided", because a report was written before you decided and cannot say. The morning brief lists what is waiting. Today `improve` is the agent that uses the queue; your own agents can with `propose`.
+The agent finds out what you decided: its ledger gets a line saying that the proposal was applied, failed or was rejected, so it knows not to ask for the same thing again. `macpilot` shows the last three decisions under "Decided", because a report was written before you decided and cannot say. The morning brief lists what is waiting. `improve` and `tune` use the queue; your own agents can with `propose`.
+
+## Tuning by experiment
+
+`tune.sh` improves the numbers in a settings file when a command can say how good they are. The model suggests changes, the script tries each one in a copy of your project and measures it, and the model picks from the measured results. Before anything is proposed, the script measures the final file again and stops if the figures differ. Your project is never written to: the change waits in `inbox/`.
+
+Try it on the sample that ships with it, the settings of an imaginary backup:
+
+```sh
+./examples/tune.sh
+bin/macpilot show tune
+```
+
+Approving that one edits `examples/tune/backup.conf`; `git checkout examples/tune` puts it back.
+
+For your own file, add a line to `config/schedule`:
+
+```
+tune-app | examples/tune.sh | daily 03:30 | TUNE_DIR=~/Developer/MyApp/tuning | TUNE_FILE=app.conf | TUNE_MEASURE=sh measure.sh | TUNE_GOAL=Answer in under 200 ms with the least memory
+```
+
+- **The file** has lines like `workers = 4`. `TUNE_NUMBERS=workers queue` limits which may change. The model reads the whole file, so keep secrets out of it.
+- **The command** runs in a copy of `TUNE_DIR` and prints a few short lines of figures. It must print the same ones every time for the same settings, so it suits a simulation, a score or a size, not a stopwatch. It starts with a clean environment, without your `.env`.
+- **The folder** is copied for every measurement, so keep it small.
+
+Nothing new is tried while a proposal waits. A run makes at most two model calls, and once the model has no ideas left it waits for the project to change.
 
 ## Drop folder
 
@@ -266,7 +292,7 @@ A local model has no tools. It reads the prompt and answers; it cannot open a fi
 
 | Agent | With `ollama` |
 |---|---|
-| `ask`, `brief`, `checkin`, `digest`, `dream`, `triage-github`, `week-ahead`, `example` | Works |
+| `ask`, `brief`, `checkin`, `digest`, `dream`, `triage-github`, `tune`, `week-ahead`, `example` | Works |
 | `test-xcode-project` | Runs the tests and reports what failed, but writes no fix plan: that needs the project's source |
 | `improve` | Does not run: it edits files |
 
@@ -287,7 +313,7 @@ improve | examples/improve.sh | weekly sun 04:00 | MACPILOT_RUNNER=claude | MACP
 - **Local only.** Agents never open issues, PRs or comments. They write files; you decide what to publish.
 - **Sandboxed model.** The model runs under macOS's built-in `sandbox-exec`: it can write only to temp folders, its own state, `reports/` and `tmp/`, and cannot read `config/.env` or folders like `~/.ssh`. The profile is `config/sandbox/default.sb`. It does not filter the network.
 - **No secrets in the model process.** Your `.env` is used by the agent's shell code; the model starts with a clean environment.
-- **Approval queue.** Changes to your agents wait in `inbox/` until you approve them. The model cannot write to `inbox/`, `approved/` or `done/`.
+- **Approval queue.** Changes to your files wait in `inbox/` until you approve them. The model cannot write to `inbox/`, `approved/` or `done/`.
 - **Kill switch.** `touch STOP` pauses every agent, and holds approved proposals and files in the drop folder.
 - **Notification cap.** At most `MACPILOT_PING_CAP` notifications a day (default 5). An agent with nothing to report stays silent.
 - **Model call cap.** At most `MACPILOT_RUN_CAP` model calls a day across all agents (default 20). After that no agent calls the model until midnight, and you get one notification about it. `macpilot` shows today's count.
@@ -349,7 +375,7 @@ Agents can be tested from inside a Claude Code session — the model runner star
 
 ## Headless Mac
 
-MacPilot runs on a dedicated Mac with auto-login and no one at the screen. Set `NTFY_TOPIC` so notifications reach your phone. launchd gives jobs a minimal `PATH`, so the library adds `~/.local/bin`, Homebrew and Xcode's tools. Logs, reports and counters older than 30 days are deleted weekly by the `rotate-logs` schedule line (`MACPILOT_LOG_RETENTION_DAYS` changes that).
+MacPilot runs on a dedicated Mac with auto-login and no one at the screen. Set `NTFY_TOPIC` so notifications reach your phone. launchd gives jobs a minimal `PATH`, so the library adds `~/.local/bin`, Homebrew and Xcode's tools. Logs, reports, counters and leftovers in `tmp/` older than 30 days are deleted weekly by the `rotate-logs` schedule line (`MACPILOT_LOG_RETENTION_DAYS` changes that).
 
 ## Project structure
 
