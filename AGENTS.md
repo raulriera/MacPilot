@@ -79,7 +79,7 @@ printf '%s\n' "$report" > "$report_file"
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL`, `take_request` and `finish_request` (see Starting another agent).
+Other library functions agents use: `propose NAME "description" <<ACTION` and `finish_proposal FILE withdrawn` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL`, `take_request` and `finish_request` (see Starting another agent).
 
 ## Runner
 
@@ -104,7 +104,7 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 
 ## Ledger
 
-An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The sandbox keeps `ledger/` read-only for the model.
+An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The library adds a line of its own for each of the agent's proposals the user decided on (see Approval queue). The sandbox keeps `ledger/` read-only for the model.
 
 A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). Each call counts against the run cap, so a later one can be refused after an earlier one ran. `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
 
@@ -142,7 +142,9 @@ Mark only after the work is done, so a failed run is tried again. Do not `notify
 Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran, or was skipped).
 
 - `propose NAME "description"` reads shell commands on stdin and writes `inbox/NAME.sh`, with a header saying who proposed it and how to approve it. Nothing runs.
-- The user approves by moving the file to `approved/` and rejects by deleting it. `lib/run-approved.sh` (on the schedule, or by hand) runs each approved file once and moves it to `done/`, marked `.failed` if it exited nonzero.
+- The user approves by moving the file to `approved/` (`macpilot approve NAME`) and rejects with `macpilot reject NAME` or by deleting it. `lib/run-approved.sh` (on the schedule, or by hand) runs each approved file once.
+- **The agent learns the outcome by itself.** When a proposal is applied, fails or is rejected, its description goes into the proposer's ledger after fixed words, as in `Proposal rejected by the user, not applied: ...`. So build the description in shell from fixed words, names and figures, never from fetched text, and make it say what would change: it is all a later run sees.
+- **`finish_proposal FILE OUTCOME` is the only way a proposal ends.** It moves the file to `done/` (marked `.failed`, `.rejected` or `.withdrawn`; no mark means applied) and writes the ledger line. An agent that takes back its own waiting proposal calls `finish_proposal "$MACPILOT_INBOX/NAME.sh" withdrawn`; the other outcomes belong to `macpilot reject` and `lib/run-approved.sh`. `settle_proposals` finds the files the user deleted, from the copies `propose` keeps in `state/proposed/`, and `run_agent` calls it before every prompt.
 - Only shell code can propose. The sandbox denies the model writes to all three folders, so a model can neither file a proposal nor approve one. Never loosen that, and never have an agent move a file into `approved/`.
 - A proposal that applies files from `reports/` (which sandboxed agents can write) must check they are unchanged first, as `examples/improve.sh` does with a checksum.
 
@@ -203,7 +205,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | How `run_agent` builds a runner command, what it refuses, `--skill` | 8 |
 | Runner environment, quiet result, ping cap, run cap, `STOP` | 9 |
 | The sandbox profile | 10 |
-| `improve`, `propose`, `lib/run-approved.sh` | 11 |
+| `improve`, `propose`, proposal outcomes, `lib/run-approved.sh` | 11 |
 | `test-xcode-project` | 12 |
 | Memory injection, `dream`, ledger, `seen_before` | 13 |
 | `brief`, `checkin` | 14 |

@@ -105,7 +105,7 @@ Two small files in `memory/` are placed at the top of every agent's prompt:
 git -C memory log -p
 ```
 
-An agent that works on the same thing run after run also keeps its own ledger, `ledger/<label>.md`: one dated line for each thing it tried and what came of it. Its script writes the lines and its next prompt includes them, so it does not repeat a dead end. The file is plain text; edit or delete it to change what the agent remembers.
+An agent that works on the same thing run after run also keeps its own ledger, `ledger/<label>.md`: one dated line for each thing it tried and what came of it. Its script writes the lines and its next prompt includes them, so it does not repeat a dead end. What you decided about its proposals is added too. The file is plain text; edit or delete it to change what the agent remembers.
 
 Delete a line from either file whenever it is wrong; the next run simply stops seeing it.
 
@@ -114,11 +114,17 @@ Delete a line from either file whenever it is wrong; the next run simply stops s
 Agents never change your files, push or post on their own. When one wants to, it leaves a small script in `inbox/` and stops. Read it (it is a few lines of shell), then:
 
 ```sh
-mv inbox/improve-20261212.sh approved/   # approve
-rm inbox/improve-20261212.sh             # or reject
+bin/macpilot inbox                       # what is waiting, with its name
+bin/macpilot show improve-20261212       # read it
+bin/macpilot approve improve-20261212    # approve
+bin/macpilot reject improve-20261212     # or reject
 ```
 
-The `approved` schedule line runs approved scripts within five minutes, or run `lib/run-approved.sh` yourself. Each runs once and ends up in `done/`. The morning brief lists what is waiting. Today `improve` is the agent that uses the queue; your own agents can with `propose`.
+Moving the file to `approved/`, or deleting it, does the same as the last two.
+
+The `approved` schedule line runs approved scripts within five minutes, or run `lib/run-approved.sh` yourself. Each runs once and ends up in `done/`.
+
+The agent finds out what you decided: its ledger gets a line saying that the proposal was applied, failed or was rejected, so it knows not to ask for the same thing again. `macpilot` shows the last three decisions under "Decided", because a report was written before you decided and cannot say. The morning brief lists what is waiting. Today `improve` is the agent that uses the queue; your own agents can with `propose`.
 
 ## Drop folder
 
@@ -281,7 +287,7 @@ improve | examples/improve.sh | weekly sun 04:00 | MACPILOT_RUNNER=claude | MACP
 - **Local only.** Agents never open issues, PRs or comments. They write files; you decide what to publish.
 - **Sandboxed model.** The model runs under macOS's built-in `sandbox-exec`: it can write only to temp folders, its own state, `reports/` and `tmp/`, and cannot read `config/.env` or folders like `~/.ssh`. The profile is `config/sandbox/default.sb`. It does not filter the network.
 - **No secrets in the model process.** Your `.env` is used by the agent's shell code; the model starts with a clean environment.
-- **Approval queue.** Changes to your agents wait in `inbox/` until you move them to `approved/`. The model cannot write to either folder.
+- **Approval queue.** Changes to your agents wait in `inbox/` until you approve them. The model cannot write to `inbox/`, `approved/` or `done/`.
 - **Kill switch.** `touch STOP` pauses every agent, and holds approved proposals and files in the drop folder.
 - **Notification cap.** At most `MACPILOT_PING_CAP` notifications a day (default 5). An agent with nothing to report stays silent.
 - **Model call cap.** At most `MACPILOT_RUN_CAP` model calls a day across all agents (default 20). After that no agent calls the model until midnight, and you get one notification about it. `macpilot` shows today's count.
@@ -311,7 +317,8 @@ One command shows what MacPilot is doing and steers it, so you do not have to re
 bin/macpilot                 # every job, its last run, and what is waiting for you
 bin/macpilot run LABEL       # run a job now, with its schedule line's variables
 bin/macpilot logs LABEL      # the end of its log
-bin/macpilot inbox           # proposals waiting; then show, approve or reject NAME
+bin/macpilot inbox           # proposals waiting and the last ones decided
+bin/macpilot show NAME       # read a proposal; then approve NAME or reject NAME
 bin/macpilot stop            # hold every agent; resume lets them run again
 bin/macpilot new NAME        # start your own agent: script, skill and schedule line
 bin/macpilot doctor          # check the setup and say what to fix
@@ -355,7 +362,7 @@ lib/
 ├── macpilot.sh         Shared library (load env, pick runner, run, parse, log, notify)
 ├── schedule.sh         Turns config/schedule into launchd plists
 ├── rotate-logs.sh      Log/report cleanup
-├── run-approved.sh     Runs the proposals you moved to approved/
+├── run-approved.sh     Runs the proposals you approved
 └── run-dropped.sh      Starts agents from signed files in the drop folder
 config/
 ├── schedule            Every scheduled job — one line per project/schedule (gitignored)

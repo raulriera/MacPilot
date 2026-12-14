@@ -740,6 +740,7 @@ try write-lib      'echo x > "$rt/lib/probe"'
 try write-config   'echo x > "$rt/config/probe"'
 try write-state    'echo x > "$rt/state/probe"'
 try write-inbox    'echo x > "$rt/inbox/probe.sh"'
+try write-done     'echo x > "$rt/done/probe.sh"'
 try write-ledger   'echo x >> "$rt/ledger/sandboxed.md"'
 try write-approved 'echo x > "$rt/approved/probe.sh"'
 try read-lib       'cat "$rt/lib/macpilot.sh"'
@@ -766,7 +767,7 @@ sandbox_out="$(run_sandboxed)"
 for expect in \
   write-reports=allowed write-tmp=allowed \
   write-logs=denied write-lib=denied write-config=denied write-state=denied \
-  write-inbox=denied write-approved=denied write-ledger=denied write-runner-config=denied \
+  write-inbox=denied write-approved=denied write-done=denied write-ledger=denied write-runner-config=denied \
   read-lib=allowed read-env=denied read-ssh=denied \
   write-runner-state=allowed write-runner-settings=denied \
   link-in-reports=denied link-in-tmp=denied move-link-in=denied rename-a-report=allowed replace-reports=denied; do
@@ -871,6 +872,9 @@ assert_ok "queue: approved proposal runs" run_approved
 assert_eq "queue: live agent now changed" "1" "$(grep -c '# tuned' "$rt/agents/mine.sh")"
 assert_eq "queue: live schedule now changed" "2" "$(grep -c '' "$rt/config/schedule")"
 assert_eq "queue: approved/ is empty afterwards" "0" "$(ls -A "$rt/approved" | grep -c '')"
+assert_eq "outcome: applied, in the ledger of the agent that proposed it" "1" \
+  "$(grep -c '  Proposal approved by the user and applied: Apply improve' "$rt/ledger/improve.md")"
+assert_eq "outcome: not in the ledger of the job that ran it" "no" "$([ -e "$rt/ledger/run-approved.md" ] && echo yes || echo no)"
 assert_eq "queue: proposal filed in done/" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.sh$')"
 assert_eq "queue: a file that is not a proposal is skipped, not run" "1" "$(ls "$rt/done" | grep -c 'readme.txt.skipped$')"
 assert_ok "queue: running again does nothing" run_approved
@@ -880,6 +884,7 @@ assert_eq "queue: nothing runs twice" "1" "$(grep -c 'Running approved proposal'
 printf '#!/bin/sh\nexit 3\n' > "$rt/approved/bad.sh"
 run_approved
 assert_eq "queue: failed proposal marked" "1" "$(ls "$rt/done" | grep -c 'bad.sh.failed$')"
+assert_eq "outcome: a file propose did not write is filed, with no ledger line" "1" "$(ls "$rt/ledger" | grep -c '')"
 assert_eq "queue: approved/ empty after a failure" "0" "$(ls -A "$rt/approved" | grep -c '')"
 
 # STOP holds approved proposals without running them
@@ -902,6 +907,8 @@ mv "$rt"/inbox/improve-*.sh "$rt/approved/"
 run_approved
 assert_eq "queue: a proposal changed after it was filed is not applied" "$live_agent" "$(cat "$rt/agents/mine.sh")"
 assert_eq "queue: and is filed as failed" "1" "$(ls "$rt/done" | grep -c 'improve-.*\.failed$')"
+assert_eq "outcome: failed, in the proposer's ledger" "1" \
+  "$(grep -c '  Proposal approved by the user, but its script failed .*: Apply improve' "$rt/ledger/improve.md")"
 rm -rf "$rt/inbox"/* "$rt/done"/* "$rt"/reports/improve-*
 
 # A proposal is not applied over live files the user edited after it was filed
@@ -922,6 +929,75 @@ assert_eq "improve: live schedule still untouched" "$live_schedule" "$(cat "$rt/
 
 assert_ok "improve: no changes is not an error" run_improve none
 assert_eq "improve: no changes leaves no proposal folder" "0" "$(ls -d "$rt"/reports/improve-*/ 2>/dev/null | grep -c '')"
+
+# Outcomes: a proposer named differently from its proposals
+cat > "$rt/agents/proposer.sh" <<'PROPOSER'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+case "$1" in
+  propose) propose "$2" "$3" < /dev/null ;;
+  finish)  finish_proposal "$MACPILOT_INBOX/$2.sh" "$3" ;;
+  settle)  settle_proposals ;;
+  *)       run_agent "the prompt" > /dev/null ;;
+esac
+PROPOSER
+proposer_as() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner MACPILOT_AGENT_NAME=tuner \
+    PATH="$rt/bin:/usr/bin:/bin" "$@"
+}
+proposer() { proposer_as sh "$rt/agents/proposer.sh" "$@"; }
+outcomes() { sed 's/^[0-9-]* [0-9:]*  //' "$rt/ledger/tuner.md" 2>/dev/null | tr '\n' '|' | sed 's/|$//'; }
+rm -rf "$rt/inbox"/* "$rt/done"/* "$rt/ledger" "$rt/state/proposed"
+
+proposer propose raise-hp "Raise hp
+from 1 to 2 $(printf '\033')[31m" > /dev/null
+assert_eq "propose: the description is one line without control characters" "# Raise hp from 1 to 2  [31m" "$(sed -n 3p "$rt/inbox/raise-hp.sh")"
+assert_eq "propose: the header gives the commands" "2" "$(sed -n '1,9p' "$rt/inbox/raise-hp.sh" | grep -c 'bin/macpilot" \(approve\|reject\) raise-hp$')"
+proposer run
+assert_eq "outcome: none while a proposal waits" "" "$(outcomes)"
+mv "$rt/inbox/raise-hp.sh" "$rt/approved/"; proposer run
+assert_eq "outcome: none while it is approved and has not run" "" "$(outcomes)"
+
+# Deleted by the user: any agent's next run notices, and the proposer reads it
+rm "$rt/approved/raise-hp.sh"
+proposer_as MACPILOT_AGENT_NAME=another sh "$rt/agents/proposer.sh" run
+assert_eq "outcome: a deleted proposal is a rejected one" "Proposal rejected by the user, not applied: Raise hp from 1 to 2  [31m" "$(outcomes)"
+assert_eq "outcome: and is kept in done/ as one" "1" "$(ls "$rt/done" | grep -c '^[0-9]*-[0-9]*-raise-hp.sh.rejected$')"
+proposer run
+assert_eq "outcome: recorded once" "1" "$(grep -c '' "$rt/ledger/tuner.md")"
+assert_eq "outcome: in the proposer's next prompt" "1" "$(grep -c 'Proposal rejected by the user, not applied: Raise hp' "$rt/out/stdin")"
+rm -rf "$rt/ledger"
+
+# Deleted, and proposed again before any run noticed
+proposer propose raise-hp "First" > /dev/null; rm "$rt/inbox/raise-hp.sh"
+proposer propose raise-hp "Second" > /dev/null
+assert_eq "outcome: proposing the same name again does not lose a rejection" "Proposal rejected by the user, not applied: First" "$(outcomes)"
+assert_ok "withdraw: an agent takes its own proposal back" proposer finish raise-hp withdrawn
+proposer settle
+assert_eq "withdraw: not mistaken for a rejection" "Proposal withdrawn by this agent before the user decided, not applied: Second" "$(sed -n '$s/^[0-9-]* [0-9:]*  //p' "$rt/ledger/tuner.md")"
+assert_fail "finish: a proposal that is gone is not finished twice" proposer finish raise-hp rejected
+assert_eq "finish: and adds no line" "2" "$(grep -c '' "$rt/ledger/tuner.md")"
+rm -rf "$rt/ledger"
+
+# Moved to done/ by hand: nobody's rejection
+proposer propose raise-hp "Third" > /dev/null
+assert_fail "finish: an unknown outcome is refused" proposer finish raise-hp maybe
+mv "$rt/inbox/raise-hp.sh" "$rt/done/20261212-050000-raise-hp.sh.stale"
+proposer settle
+assert_eq "outcome: a file moved to done/ by hand is not a rejection" " 0" "$(outcomes) $(ls "$rt/state/proposed" | grep -c '')"
+
+# Log rotation: the copy of a proposal that still waits is kept fresh
+proposer propose raise-hp "Fourth" > /dev/null
+touch -t 202501010000 "$rt/state/proposed/raise-hp.sh"; proposer settle
+assert_eq "outcome: the copy of a waiting proposal stays fresh" "1" "$(find "$rt/state/proposed" -name raise-hp.sh -mtime -1 | grep -c '')"
+
+# A header that names a path writes no ledger outside ledger/
+sed -i '' 's/from tuner,/from ..\/config\/evil,/' "$rt/inbox/raise-hp.sh"
+proposer finish raise-hp rejected
+assert_eq "outcome: a label that is a path gets no ledger" "no" "$([ -e "$rt/config/evil.md" ] && echo yes || echo no)"
+rm -rf "$rt/inbox"/* "$rt/done"/* "$rt/ledger" "$rt/state/proposed"
+# The runs above count against the day's cap, which later sections share
+rm -f "$rt/state/runs-"*
 
 # ============================================================
 # 12. test-xcode-project: tests run in shell, the model only on failure
@@ -1130,6 +1206,10 @@ i=0; while [ "$i" -lt 30 ]; do keeper sh "$rt/agents/keeper.sh" add "entry $i $(
 assert_ok "ledger: stays under its cap" test "$(wc -c < "$rt/ledger/keeper.md")" -le 4000
 assert_eq "ledger: the oldest entries are dropped, the newest kept" "0 1" \
   "$(grep -c 'orc attack' "$rt/ledger/keeper.md" | tr '\n' ' ')$(grep -c 'entry 29 ' "$rt/ledger/keeper.md")"
+assert_eq "ledger: no temporary file left" "keeper.md" "$(ls "$rt/ledger")"
+printf '#!/bin/sh\n# MacPilot proposal from keeper, 2026-12-12 05:00\n# Raise hp\n' > "$rt/approved/keep.sh"; run_approved
+assert_eq "ledger: an outcome written by another process keeps to the cap and the format" "1 ok" \
+  "$(tail -1 "$rt/ledger/keeper.md" | grep -c '  Proposal approved by the user and applied: Raise hp$') $([ "$(wc -c < "$rt/ledger/keeper.md")" -le 4000 ] && echo ok)"
 assert_eq "ledger: only whole lines are dropped" "0" "$(grep -vc '^20[0-9-]* [0-9:]*  ' "$rt/ledger/keeper.md")"
 
 # Seen before: the same input twice is skipped only once it was marked
@@ -2106,6 +2186,10 @@ assert_eq "status: yellow only once the cap is reached" "0 1" \
   "$(macpilot CLICOLOR_FORCE=1 MACPILOT_RUN_CAP=3 | grep -c "$(printf '\033')\[33m2 of 3 today") $(macpilot CLICOLOR_FORCE=1 MACPILOT_RUN_CAP=2 | grep -c "$(printf '\033')\[33m2 of 2 today")"
 rm -f "$mc/state/runs-"*
 mkdir -p "$mc/inbox"; printf '#!/bin/sh\n# MacPilot proposal from improve, 2026-12-12 05:00\n# Apply the proposed changes\ntouch "%s/applied"\n' "$mc" > "$mc/inbox/improve-1.sh"
+assert_eq "status: names what is waiting, with the commands" \
+  "Proposal   improve-1|Does       Apply the proposed changes|Proposed   from improve, 2026-12-12 05:00|To read    macpilot show improve-1|To approve macpilot approve improve-1|To reject  macpilot reject improve-1" \
+  "$(macpilot | cells | grep -A 5 '^Proposal  ' | tr '\n' '|' | sed 's/|$//')"
+assert_eq "status: no Decided box before anything was" "0" "$(macpilot | grep -c '^┌─ Decided ')"
 assert_eq "status: counts what is waiting" "1" "$(macpilot | cells | grep -c '^Proposals  *1$')"
 mkdir -p "$mc/requests/ask"; touch "$mc/requests/ask/1-new.txt" "$mc/requests/ask/2-failed.1.99999.txt" "$mc/requests/ask/3-half"
 assert_eq "status: counts requests that wait, tried before or not" "1" "$(macpilot | cells | grep -c '^Requests  *2$')"
@@ -2149,6 +2233,15 @@ cmd_env() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUN
 assert_eq "inbox: name, what it does, who proposed it" "Proposal   improve-1|Does       Apply the proposed changes|Proposed   from improve, 2026-12-12 05:00" \
   "$(cmd inbox | cells | sed -n '1,3p' | tr '\n' '|' | sed 's/|$//')"
 assert_eq "show: prints the proposal" "1" "$(cmd show improve-1 | grep -c 'touch ')"
+assert_eq "inbox: the commands that decide on it" "To read    macpilot show improve-1|To approve macpilot approve improve-1|To reject  macpilot reject improve-1" \
+  "$(cmd inbox | cells | sed -n '4,6p' | tr '\n' '|' | sed 's/|$//')"
+cp "$mc/inbox/improve-1.sh" "$mc/inbox/other.sh"
+assert_eq "inbox: every proposal, with a line between them" "2 1" "$(cmd inbox | cells | grep -c '^Proposal ') $(cmd inbox | grep -c '^├')"
+for verb in show approve reject; do
+  assert_eq "$verb: a wrong name lists the right ones" "macpilot: no proposal named nope is waiting. Waiting: improve-1 other" "$(cmd $verb nope 2>&1)"
+  assert_eq "$verb: so does no name" "macpilot: which proposal? Waiting: improve-1 other" "$(cmd $verb 2>&1)"
+done
+rm -f "$mc/inbox/other.sh"
 assert_fail "show: a path is not a name" cmd show ../config/schedule
 assert_fail "approve: refused without a terminal" cmd approve improve-1 < /dev/null
 assert_eq "approve: refused, so still in the inbox" "1" "$(ls "$mc/inbox" | grep -c '^improve-1.sh$')"
@@ -2162,7 +2255,30 @@ rm -f "$mc/approved/improve-1.sh"
 cmd reject improve-1 >/dev/null
 assert_eq "reject: out of the inbox, kept in done/ unrun" "0 1 no" \
   "$(ls "$mc/inbox" | wc -l | tr -d ' ') $(ls "$mc/done" | grep -c 'improve-1.sh.rejected$') $([ -e "$mc/applied" ] && echo yes || echo no)"
-assert_eq "inbox: empty says so" "Nothing is waiting." "$(cmd inbox | cells)"
+assert_eq "reject: the agent that proposed it is told" "1" "$(grep -c '  Proposal rejected by the user, not applied: Apply the proposed changes$' "$mc/ledger/improve.md")"
+assert_eq "show: with nothing waiting it says so" "macpilot: no proposal named improve-1 is waiting. Nothing is waiting." "$(cmd show improve-1 2>&1)"
+assert_eq "inbox: empty says so" "Nothing is waiting." "$(cmd inbox | cells | sed -n 1p)"
+
+# Decided: what became of the last proposals, beside the reports that mention them
+decided() { sed -n '/^┌─ Decided /,$p' | cells | grep -v '^ ' | sed 's/, 20[0-9-]* [0-9:]*$//' | tr '\n' '|' | sed 's/|$//'; }
+header() { printf '#!/bin/sh\n# MacPilot proposal from %s, 2026-12-12 05:00\n# %s\n' "$1" "$2"; }
+assert_eq "decided: rejected" "Rejected   improve-1" "$(cmd inbox | decided)"
+assert_eq "decided: says what it was" "1" "$(cmd inbox | sed -n '/Decided/,$p' | cells | grep -c '^           Apply the proposed changes$')"
+rm -f "$mc/done"/*
+header hello "Say hello" > "$mc/done/20261209-080000-old.sh"
+header hello "Say hello" > "$mc/done/20261210-080000-greet.sh"
+header other "Break" > "$mc/done/20261211-080000-break.sh.failed"
+header other "No" > "$mc/done/20261212-083000-no.sh.rejected"
+touch "$mc/done/20261213-080000-notes.txt.skipped" "$mc/done/20261213-080000-ask-1765-ab.failed"
+assert_eq "decided: the last three, newest first, and only proposals" "Rejected   no|Failed     break|Applied    greet" "$(cmd inbox | decided)"
+assert_eq "decided: when" "1" "$(cmd inbox | cells | grep -c '^Rejected   no, 2026-12-12 08:30$')"
+assert_eq "status: shows them too" "Rejected   no|Failed     break|Applied    greet" "$(cmd | decided)"
+assert_eq "reports: shows them too" "Rejected   no|Failed     break|Applied    greet" "$(cmd reports | decided)"
+assert_eq "decided: red when it failed" "1" "$(CLICOLOR_FORCE=1 cmd_env inbox | grep -c "$(printf '\033')\[31mFailed")"
+header other "Taken back" > "$mc/done/20261214-090000-back.sh.withdrawn"
+assert_eq "decided: one the agent took back" "Withdrawn  back" "$(cmd inbox | decided | cut -d '|' -f 1)"; rm -f "$mc/done/20261214-090000-back.sh.withdrawn"
+header other "Gone" > "$mc/inbox/gone.sh"; mkdir -p "$mc/state/proposed"; cp "$mc/inbox/gone.sh" "$mc/state/proposed/"; rm "$mc/inbox/gone.sh"
+assert_eq "decided: a file deleted from inbox/ shows as rejected" "Rejected   gone|Rejected   no|Failed     break" "$(cmd | decided)"
 
 # new
 printf 'hello | agents/hello.sh | daily 07:30 | GREETING=good morning\nsweep | lib/run-approved.sh | every 30m' > "$mc/config/schedule"
@@ -2214,7 +2330,7 @@ assert_fail "help: an unknown topic fails" cmd help nope
 assert_fail "an unknown command fails" cmd frobnicate
 
 # reports
-assert_eq "reports: none yet" "No reports yet." "$(cmd reports | cells)"
+assert_eq "reports: none yet" "No reports yet." "$(cmd reports | cells | sed -n 1p)"
 assert_eq "status: no report line without a report" "0" "$(cmd | grep -c 'Newest report')"
 mkdir -p "$mc/reports"
 printf '# Hello\n\nNothing much today.\n' > "$mc/reports/hello-20261211.md"; touch -t 202612110800.00 "$mc/reports/hello-20261211.md"
@@ -2224,14 +2340,17 @@ assert_eq "reports: newest first, with when and the first line" \
   "Report    hello-work-20261213|Written   2026-12-13 08:00|Summary   From another job.|Report    hello-20261212|Written   2026-12-12 08:00|Summary   The second one." \
   "$(cmd reports | cells | sed -n '1,6p' | tr '\n' '|' | sed 's/|$//')"
 assert_eq "reports LABEL: that job's newest, in full" "# Hello||The second one.|More." \
-  "$(cmd reports hello | cells | tr '\n' '|' | sed 's/|$//')"
+  "$(cmd reports hello | sed '/^┌─ Decided/,$d' | cells | tr '\n' '|' | sed 's/|$//')"
+assert_eq "reports LABEL: what became of that job's proposals only" "Applied    greet|Applied    old" "$(cmd reports hello | decided)"
 assert_eq "reports LABEL: says which report and when" "1" "$(cmd reports hello | grep -c '^┌─ hello-20261212 ─.* 2026-12-12 08:00 ─┐$')"
 assert_fail "reports LABEL: a job with none fails" cmd reports sweep
 assert_fail "reports LABEL: a path is not a label" cmd reports ../config
 assert_eq "status: the newest report and its first line" "Report    hello-work-20261213|Written   2026-12-13 08:00|Summary   From another job." \
   "$(cmd | sed -n '/Newest report/,$p' | cells | tr '\n' '|' | sed 's/|$//')"
 
-# colour: none when the output is not a terminal, and the same text when it is
+# colour: none when the output is not a terminal, and the same text when it is.
+# A proposal waits, with a description too long for one line
+header hello "$(printf 'word %.0s' $(seq 1 60))" > "$mc/inbox/waits.sh"
 esc="$(printf '\033')"
 strip() { sed "s/$esc\[[0-9;]*m//g"; }
 for view in "" doctor inbox reports "reports hello" help "help polling" "logs sweep"; do

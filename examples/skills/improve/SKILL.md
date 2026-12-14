@@ -24,6 +24,8 @@ Read these, concurrently where possible:
 - `<proposal>/schedule`, every script in `<proposal>/agents/` and every SKILL.md under it, to see what runs today. A schedule line may point at `examples/<name>.sh`, a script that ships with MacPilot: read it, and its prompt in `examples/skills/<name>/SKILL.md`, in the MacPilot folder.
 - `AGENTS.md` in the MacPilot folder, sections "Adding an agent" and "Writing prompts", for the conventions.
 
+If this prompt starts with a ledger, it says what became of your earlier proposals. Each line names the report that describes one: read it. Do not propose again what the user rejected, unless you have new evidence, and then say in the report what is new. For one whose script failed, check the live files before you build on it.
+
 ## 2. Improve the copy
 
 Based on the goals and what you observed, you may:

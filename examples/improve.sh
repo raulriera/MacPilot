@@ -134,9 +134,9 @@ change_count="$(printf '%s\n' "$changes" | grep -c '')"
   echo "diff -u config/schedule reports/improve-$TODAY/schedule"
   if [ -z "$problems" ]; then
     echo ""
-    echo "# Apply everything by approving the proposal in the inbox:"
-    echo "mv inbox/improve-$TODAY.sh approved/"
-    echo "lib/run-approved.sh     # or wait for its next scheduled run"
+    echo "# Nothing is applied until you approve the proposal:"
+    echo "bin/macpilot approve improve-$TODAY     # or: bin/macpilot reject improve-$TODAY"
+    echo "lib/run-approved.sh     # after approving; or wait for its next scheduled run"
     echo "./install.sh            # only if the schedule changed"
   fi
   echo '```'
@@ -149,4 +149,4 @@ if [ -n "$problems" ]; then
 fi
 
 echo "Proposal ready ($change_count file(s) differ). See $REPORT"
-notify "MacPilot: $AGENT_NAME" "Proposal ready: $change_count file(s) differ. Review reports/improve-$TODAY.md, then approve inbox/improve-$TODAY.sh"
+notify "MacPilot: $AGENT_NAME" "Proposal ready: $change_count file(s) differ. Review reports/improve-$TODAY.md, then macpilot approve improve-$TODAY (or reject)"
