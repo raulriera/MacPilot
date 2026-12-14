@@ -271,7 +271,7 @@ propose() {
     echo "set -e"
     echo "cd \"$MACPILOT_DIR\""
     cat
-  } > "$_file"
+  } > "$_file" || return 1
   mkdir -p "$MACPILOT_STATE/proposed"
   cp "$_file" "$MACPILOT_STATE/proposed/$1.sh"
   echo "$_file"
@@ -301,6 +301,10 @@ proposal_does() {
 # It returns 1 when the file is no longer there: someone else finished it. A
 # file without propose's header is filed too, with no line.
 #
+# proposal_waits NAME succeeds while that proposal has not ended: it is in
+# inbox/, or in approved/ and has not run. An agent that always uses the same
+# name asks this before it starts work that could only lead to another one.
+#
 # settle_proposals finds the proposals the user deleted. propose keeps a copy
 # of each in state/proposed/ until it is finished, so a copy with nothing of
 # its name in inbox/ or approved/ is one that was deleted: the copy is
@@ -315,6 +319,7 @@ proposal_does() {
 # round, a settle_proposals at that moment would take the file for deleted.
 #
 # Usage: finish_proposal "$MACPILOT_INBOX/NAME.sh" withdrawn
+#        if proposal_waits NAME; then exit 0; fi
 #        settle_proposals
 
 finish_proposal() {
@@ -341,11 +346,15 @@ finish_proposal() {
   (AGENT_NAME="$_from"; ledger_add "Proposal $_verdict: $_does")
 }
 
+proposal_waits() {
+  [ -e "$MACPILOT_INBOX/$1.sh" ] || [ -e "$MACPILOT_APPROVED/$1.sh" ]
+}
+
 settle_proposals() {
   for _copy in "$MACPILOT_STATE/proposed"/*.sh; do
     [ -e "$_copy" ] || continue
     _name="${_copy##*/}"
-    if [ -e "$MACPILOT_INBOX/$_name" ] || [ -e "$MACPILOT_APPROVED/$_name" ]; then
+    if proposal_waits "${_name%.sh}"; then
       touch -c "$_copy"
       continue
     fi
@@ -357,6 +366,126 @@ settle_proposals() {
     done
     [ ! -e "$_copy" ] || finish_proposal "$_copy" rejected || true
   done
+}
+
+# --- Sum of ---
+# sum_of PATH prints one checksum for the contents of a file, or of every file
+# in a folder with its place in it. Two sums are the same only when nothing
+# differs, so it answers "is this still what I looked at?". It prints nothing
+# for a path that is not there. It is SHA-256, because what it guards can lie
+# where a model may write, and a file can be made to fit a weaker one. (Seen
+# before only asks whether text is new, and keeps the shorter cksum.)
+#
+# Its code is a text because a proposal has to carry it: the script in inbox/
+# does not load this library (see Propose files).
+#
+# Usage: before="$(sum_of "$folder")"
+
+_sum_of_code='sum_of() {
+  if [ -d "$1" ]; then
+    (cd "$1" && find . -type f -exec shasum -a 256 {} + | LC_ALL=C sort | shasum -a 256) | cut -c 1-64
+  elif [ -e "$1" ]; then
+    shasum -a 256 < "$1" | cut -c 1-64
+  fi
+}'
+eval "$_sum_of_code"
+
+# --- Propose files ---
+# Proposes putting prepared files in place, and is the one way to do so. The
+# prepared files wait in reports/, where a model can write, and the files they
+# replace are the user's, who can edit them any time. So everything is named
+# with the sum it had when the agent checked it (see Sum of), and nothing is
+# put in place unless every sum still fits.
+#
+# propose_files NAME "description" PREPARED SUM TARGET SUM [PREPARED ...]
+# files the proposal through propose, with which it shares NAME and the
+# description. PREPARED is a file, copied over the file TARGET, or a folder,
+# whose files are copied into the folder TARGET: it adds and replaces, and
+# deletes nothing. A path that does not start with / is inside the MacPilot
+# directory. TARGET's sum is the one it had when the agent copied it to work
+# on, not the one it has now: that is how an edit the user made meanwhile is
+# noticed. The sum of a target that is not there yet is empty.
+#
+# The sums are checked twice. Here, where a difference means that nothing is
+# filed: it returns 1 with the reason on stderr. And by the proposal itself,
+# before it copies anything. The proposal shows the lines that would change,
+# as comments, cut at 6000 bytes.
+#
+# withdraw_stale NAME takes the agent's own proposal back from inbox/ when one
+# of its sums no longer fits, because all it could still do is refuse. One in
+# approved/ is left alone: that is the user's decision, and it will say why it
+# refused. A proposal propose_files did not write has no sums and is never
+# stale.
+#
+# shell_quote TEXT prints it as one word of shell code, whatever is in it.
+#
+# Usage: propose_files tune "Set x to 5" "reports/new.conf" "$new_sum" \
+#          "$HOME/app.conf" "$old_sum" || echo "nothing proposed"
+#        withdraw_stale tune
+
+shell_quote() {
+  printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"
+}
+
+propose_files() (
+  _what="$2"
+  _as="$1"
+  shift 2
+  cd "$MACPILOT_DIR" || exit 1
+  _diffs="" _checks="" _copies=""
+  while [ $# -gt 0 ]; do
+    if [ -z "$2" ] || [ "$(sum_of "$1")" != "$2" ]; then
+      echo "$1 is not what was checked. Nothing proposed." >&2
+      exit 1
+    fi
+    if [ "$(sum_of "$3")" != "$4" ]; then
+      echo "$3 changed since it was read. Nothing proposed." >&2
+      exit 1
+    fi
+    _diffs="$_diffs$(diff -ruN "$3" "$1" || true)
+"
+    _checks="${_checks}unchanged '$2' $(shell_quote "$1")
+unchanged '$4' $(shell_quote "$3")
+"
+    if [ -d "$1" ]; then
+      _copies="${_copies}cp -R $(shell_quote "$1/.") $(shell_quote "$3/")
+"
+    else
+      _copies="${_copies}cp $(shell_quote "$1") $(shell_quote "$3")
+"
+    fi
+    shift 4
+  done
+
+  _shown="$(printf '%s' "$_diffs" | LC_ALL=C tr -d '\000-\010\013-\037\177' | first_bytes 6000)"
+  [ "${#_diffs}" -le 6000 ] || _shown="$_shown
+(and more: this is cut at 6000 bytes)"
+  propose "$_as" "$_what" <<ACTION
+# What would change (- as it is, + as it would be):
+$(printf '%s\n' "$_shown" | sed 's/^/#   /')
+
+# Stop if anything is not what it was when this was proposed
+$_sum_of_code
+unchanged() {
+  [ "\$(sum_of "\$2")" = "\$1" ] && return
+  echo "\$2 changed after this was proposed. Nothing applied." >&2
+  exit 1
+}
+$_checks
+$_copies
+echo "Applied."
+ACTION
+)
+
+withdraw_stale() {
+  _stale="$MACPILOT_INBOX/$1.sh"
+  [ "$(proposal_from "$_stale")" = "$AGENT_NAME" ] || return 0
+  sed -n "s/^unchanged '\([0-9a-f]*\)' '\(.*\)'\$/\1|\2/p" "$_stale" | sed "s/'\\\\''/'/g" | (
+    cd "$MACPILOT_DIR" || exit 0
+    while IFS='|' read -r _sum _path; do
+      [ "$(sum_of "$_path")" = "$_sum" ] || exit 1
+    done
+  ) || finish_proposal "$_stale" withdrawn || true
 }
 
 # --- Daily count ---
@@ -584,6 +713,52 @@ start_agent() {
 
 first_bytes() {
   head -c "$1" | iconv -c -f UTF-8 -t UTF-8 2>/dev/null || true
+}
+
+# --- Answer lines ---
+# Takes from a model's answer, on stdin, only the lines that have exactly the
+# form the agent asked for. Everything else in the answer is dropped, so what
+# the agent goes on to use has a shape it knows, however weak the model.
+#
+# answer_lines MAX PATTERN prints the first MAX lines that PATTERN, an extended
+# regular expression, matches from start to end. Control characters and
+# spaces at the end of a line are removed first. It prints nothing, and does
+# not fail, when no line fits. Letters and ranges are plain ASCII.
+#
+# A pattern says what a line looks like, not that it makes sense: check the
+# names and numbers in it as well. For an answer that must hold exactly one
+# such line, ask for two and compare the whole text with what is allowed: two
+# lines are equal to none of it.
+#
+# Usage: printf '%s\n' "$answer" | answer_lines 4 'TRY: [a-z]+ = [0-9]+'
+
+answer_lines() {
+  LC_ALL=C tr -d '\000-\011\013-\037\177' | LC_ALL=C sed 's/ *$//' |
+    LC_ALL=C grep -Ex -e "$2" | head -n "$1" || true
+}
+
+# --- Scratch directory ---
+# scratch_dir makes an empty folder in tmp/ for this run, puts its path in
+# $scratch, and has it removed when the script ends, however it ends: done,
+# failed, or stopped with INT or TERM (after the command it is waiting for).
+# Work on a copy of something happens here: cp it in, change it, run it. Only
+# kill -9 or a crash leaves the folder behind, and log rotation deletes that.
+#
+# It sets $scratch instead of printing it, because the folder would already be
+# gone when a "$(...)" around it ends. It uses the script's EXIT, INT and TERM
+# traps, so call it once, not in a subshell, and set none of those yourself.
+#
+# A sandboxed model can write in tmp/, and shell code runs outside the sandbox.
+# Before running anything from here after a model call, check with sum_of that
+# it is still what was put here.
+#
+# Usage: scratch_dir
+#        cp -R "$project/." "$scratch/"
+
+scratch_dir() {
+  scratch="$(mktemp -d "$MACPILOT_TMP/$AGENT_NAME.XXXXXX")" || return 1
+  trap 'rm -rf "${scratch:?}"' EXIT
+  trap 'exit 1' INT TERM
 }
 
 # --- Ledger ---
@@ -874,7 +1049,8 @@ with_timeout() {
 }
 
 # --- Run clean ---
-# Runs a command for the model under with_timeout, in a clean environment
+# Runs a command for the model, or one whose result must not depend on who
+# started it, under with_timeout in a clean environment
 # (env -i): HOME, PATH, USER, TMPDIR and LANG only. Nothing from config/.env or
 # the plist reaches the model process, so a model that is tricked into printing
 # its environment has no API keys to leak; secrets stay with the agent's shell

@@ -1,6 +1,7 @@
 #!/bin/sh
-# rotate-logs.sh — delete logs, reports, state counters, finished proposals
-# (done/) and requests no agent finished (requests/) older than N days.
+# rotate-logs.sh — delete logs, reports, state counters, leftovers in tmp/,
+# finished proposals (done/) and requests no agent finished (requests/) older
+# than N days.
 # Proposals waiting in inbox/ are never deleted.
 #
 # Usage:
@@ -32,5 +33,11 @@ for dir in "$MACPILOT_DIR/logs" "$MACPILOT_DIR/reports" "$MACPILOT_DIR/state" "$
   [ -d "$dir" ] || continue
   find "$dir" -mindepth 1 -type d -empty -delete 2>/dev/null || true
 done
+
+# What a killed agent left in tmp/ goes as a whole. Nothing newer is touched,
+# not even an empty folder: a running agent may be working in it.
+if [ -d "$MACPILOT_DIR/tmp" ]; then
+  find "$MACPILOT_DIR/tmp" -mindepth 1 -maxdepth 1 -mtime +"$RETENTION_DAYS" -exec rm -rf {} +
+fi
 
 echo "Log rotation: deleted $deleted file(s) older than $RETENTION_DAYS days."

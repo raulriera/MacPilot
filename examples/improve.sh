@@ -26,6 +26,8 @@ rm -rf "$PROPOSAL" "$REPORT"
 mkdir -p "$PROPOSAL/agents" "$MACPILOT_DIR/agents"
 cp -R "$MACPILOT_DIR/agents/." "$PROPOSAL/agents/"
 cp "$MACPILOT_DIR/config/schedule" "$PROPOSAL/schedule"
+agents_sum="$(sum_of "$PROPOSAL/agents")"
+schedule_sum="$(sum_of "$PROPOSAL/schedule")"
 
 # Recent evidence, listed in shell so the model needs no shell tool
 recent_logs="$(ls -t "$MACPILOT_LOGS"/*.log 2>/dev/null | head -5 || true)"
@@ -66,11 +68,14 @@ if [ -z "$changes" ]; then
   exit 0
 fi
 
+new_agents_sum="$(sum_of "$PROPOSAL/agents")"
+new_schedule_sum="$(sum_of "$PROPOSAL/schedule")"
+
 # Check the proposal the way install.sh would use it: every script parses,
 # and every schedule line turns into a plist. The check runs on a throwaway
 # copy laid out like a MacPilot directory.
-check="$(mktemp -d)"
-trap 'rm -rf "$check"' EXIT INT TERM
+scratch_dir
+check="$scratch"
 mkdir -p "$check/config"
 cp -R "$MACPILOT_DIR/lib" "$MACPILOT_DIR/examples" "$check/"
 cp -R "$PROPOSAL/agents" "$check/agents"
@@ -93,26 +98,13 @@ else
 fi
 
 # File the apply step in the inbox. It runs only if the user approves it, and
-# only if nothing moved since it was checked here, so it carries two checksums:
-# of the proposal folder (reports/ is writable by sandboxed agents) and of the
-# live files (the proposal is a full copy, and would undo a later edit).
-sum_of='find . -type f -exec cksum {} + | sort | cksum'
+# only if neither the proposal nor the live files moved since: the proposal is
+# a full copy, and would undo a later edit.
 if [ -z "$problems" ]; then
-  sum="$(cd "$PROPOSAL" && eval "$sum_of")"
-  live_sum="$( { cd "$MACPILOT_DIR/agents" && eval "$sum_of"; cksum < "$MACPILOT_DIR/config/schedule"; } | cksum)"
-  propose "improve-$TODAY" "Apply improve's proposed changes to agents/ and config/schedule (read reports/improve-$TODAY.md first)" > /dev/null <<ACTION
-if [ "\$(cd "reports/improve-$TODAY" && $sum_of)" != "$sum" ]; then
-  echo "reports/improve-$TODAY changed after it was proposed. Nothing applied." >&2
-  exit 1
-fi
-if [ "\$( { (cd agents && $sum_of); cksum < config/schedule; } | cksum)" != "$live_sum" ]; then
-  echo "agents/ or config/schedule changed after this was proposed. Nothing applied; wait for the next proposal." >&2
-  exit 1
-fi
-cp -R "reports/improve-$TODAY/agents/." agents/
-cp "reports/improve-$TODAY/schedule" config/schedule
-echo "Applied. If the schedule changed, run ./install.sh to reload it."
-ACTION
+  error="$(propose_files "improve-$TODAY" "Apply improve's proposed changes to agents/ and config/schedule (read reports/improve-$TODAY.md first)" \
+    "reports/improve-$TODAY/agents" "$new_agents_sum" agents "$agents_sum" \
+    "reports/improve-$TODAY/schedule" "$new_schedule_sum" config/schedule "$schedule_sum" 2>&1 >/dev/null)" || problems="
+- $error"
 fi
 
 change_count="$(printf '%s\n' "$changes" | grep -c '')"

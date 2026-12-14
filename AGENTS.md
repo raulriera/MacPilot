@@ -27,11 +27,11 @@ Scheduled autonomous agents for macOS: shell scripts that run a model CLI on a l
 
 ```
 docs/                One page and one diagram per feature, for readers new to MacPilot
-examples/            Example agents (.sh) and their prompts (skills/<name>/SKILL.md)
+examples/            Example agents (.sh) and their prompts (skills/<name>/SKILL.md); tune/ is the sample tune.sh works on
 agents/              The user's own agents, same shape (untracked)
 lib/macpilot.sh      Shared library: env, kill switch, PATH, notify, with_timeout, run_agent
 lib/schedule.sh      Turns config/schedule into launchd plists
-lib/rotate-logs.sh   Deletes logs, reports, state, finished proposals and unfinished requests older than 30 days
+lib/rotate-logs.sh   Deletes logs, reports, state, leftovers in tmp/, finished proposals and unfinished requests older than 30 days
 lib/run-approved.sh  Runs the proposals the user moved to approved/
 lib/run-dropped.sh   Starts agents from signed files in the drop folder
 bin/macpilot         The user's command: status, run, logs, inbox, stop, new, doctor, help
@@ -79,7 +79,7 @@ printf '%s\n' "$report" > "$report_file"
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` and `finish_proposal FILE withdrawn` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL`, `take_request` and `finish_request` (see Starting another agent).
+Other library functions agents use: `propose NAME "description" <<ACTION`, `propose_files`, `proposal_waits NAME`, `withdraw_stale NAME` and `finish_proposal FILE withdrawn` (see Approval queue), `scratch_dir`, `sum_of PATH` and `answer_lines MAX PATTERN` (see The experiment loop), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL`, `take_request` and `finish_request` (see Starting another agent).
 
 ## Runner
 
@@ -107,6 +107,19 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The library adds a line of its own for each of the agent's proposals the user decided on (see Approval queue). The sandbox keeps `ledger/` read-only for the model.
 
 A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). Each call counts against the run cap, so a later one can be refused after an earlier one ran. `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
+
+## The experiment loop
+
+For an agent that improves something a command can measure: settings, limits, weights, sizes. The model only suggests and compares, as text, so it needs no tools and a weak or local model will do. `examples/tune.sh` is the loop for numbers in a settings file; schedule it under a label of your own before you write another. To write one:
+
+1. Stop if the agent's own proposal waits (`withdraw_stale`, then `proposal_waits`).
+2. Copy the project into `scratch_dir` and measure it. Keep the `sum_of` the copy and of the file that may change.
+3. The model suggests changes, one per line. Take them with `answer_lines` and check every name and value against what the project has.
+4. Shell makes each change in the copy, never in the project, and measures it with a timeout. The figures go into the ledger in shell's words. `mark_seen` each change once it was judged, so it is measured once.
+5. A second call reads the figures and may pick one. Accept only a text equal to a change measured in this round.
+6. Shell prepares the final file in `reports/`, measures it again, and calls `propose_files` only if the figures are the same.
+
+Use it only when the measure command is deterministic (fixed seeds, no clock, no network) and takes seconds or minutes: step 6 compares figures exactly, and a noisy measurement never passes. `tmp/` is writable for the model and shell runs what is in it, so compare the copy's `sum_of` after every model call. When a change is not a number in a file, keep the loop and replace only the step that checks and makes the change.
 
 ## Starting another agent
 
@@ -146,7 +159,8 @@ Three folders: `inbox/` (waiting), `approved/` (the user said yes), `done/` (ran
 - **The agent learns the outcome by itself.** When a proposal is applied, fails or is rejected, its description goes into the proposer's ledger after fixed words, as in `Proposal rejected by the user, not applied: ...`. So build the description in shell from fixed words, names and figures, never from fetched text, and make it say what would change: it is all a later run sees.
 - **`finish_proposal FILE OUTCOME` is the only way a proposal ends.** It moves the file to `done/` (marked `.failed`, `.rejected` or `.withdrawn`; no mark means applied) and writes the ledger line. An agent that takes back its own waiting proposal calls `finish_proposal "$MACPILOT_INBOX/NAME.sh" withdrawn`; the other outcomes belong to `macpilot reject` and `lib/run-approved.sh`. `settle_proposals` finds the files the user deleted, from the copies `propose` keeps in `state/proposed/`, and `run_agent` calls it before every prompt.
 - Only shell code can propose. The sandbox denies the model writes to all three folders, so a model can neither file a proposal nor approve one. Never loosen that, and never have an agent move a file into `approved/`.
-- A proposal that applies files from `reports/` (which sandboxed agents can write) must check they are unchanged first, as `examples/improve.sh` does with a checksum.
+- **`propose_files` is the only way to propose putting files in place**: `propose_files NAME "description" PREPARED SUM TARGET SUM ...`. The prepared files wait in `reports/`, which sandboxed agents can write, and the user may edit the target, so each is named with the `sum_of` it had when the agent checked it. It files nothing if a sum no longer fits, and the proposal checks them again before it copies. Take the target's sum when you copy it to work on, not when you propose.
+- An agent that always proposes under one name starts with `withdraw_stale NAME`, which takes back its own proposal from `inbox/` when a file it names has changed, and then stops if `proposal_waits NAME`.
 
 ## Drop folder
 
@@ -193,7 +207,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 
 ## Testing
 
-`./test.sh` runs in about half a minute with no model, no launchctl and no network: it uses fake runners, a fake `launchctl` and the real `sandbox-exec`. Extend the section that matches the change:
+`./test.sh` runs in about a minute with no model, no launchctl and no network: it uses fake runners, a fake `launchctl` and the real `sandbox-exec`. Extend the section that matches the change:
 
 | Change | Section |
 |---|---|
@@ -214,6 +228,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | `fetch_changed`, `triage-github` | 17 |
 | `watch`, `lib/run-dropped.sh`, requests, `ask` | 18 |
 | `bin/macpilot`, `schedule.sh jobs` and `run` | 19 |
+| `propose_files`, `withdraw_stale`, `scratch_dir`, `sum_of`, `answer_lines`, `tune` | 20 |
 
 ## Releases
 
