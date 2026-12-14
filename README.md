@@ -153,7 +153,7 @@ drop | lib/run-dropped.sh | watch ~/Library/Mobile Documents/com~apple~CloudDocs
 ask  | examples/ask.sh    | hourly :20,:50
 ```
 
-`ask` normally runs when a file arrives. Its schedule only picks up a question that came in at a bad moment, and calls no model when there is none.
+`ask` normally runs when a file arrives. Its schedule picks up a question that came in at a bad moment or whose run failed, and calls no model when there is none. A question that fails three times is moved to `done/`, and you get one notification. To ask it again, move the file to `requests/ask/` under a name like `again.txt`.
 
 ### 3. Build the Shortcut
 
@@ -366,8 +366,8 @@ memory/                 Notes every prompt starts with (gitignored, own git hist
 ledger/                 Each agent's own notes on what it tried (gitignored)
 inbox/                  Proposals waiting (gitignored)
 approved/               Proposals approved (gitignored)
-done/                   Proposals finished (gitignored)
-requests/               Texts waiting for an agent (gitignored)
+done/                   Proposals finished, and requests given up (gitignored)
+requests/               Texts an agent has not finished with (gitignored)
 logs/                   Execution logs
 reports/                Agent output (triage reports, fix plans, etc.)
 AGENTS.md               Conventions for anyone, or any agent, changing the code

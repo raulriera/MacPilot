@@ -31,7 +31,7 @@ examples/            Example agents (.sh) and their prompts (skills/<name>/SKILL
 agents/              The user's own agents, same shape (untracked)
 lib/macpilot.sh      Shared library: env, kill switch, PATH, notify, with_timeout, run_agent
 lib/schedule.sh      Turns config/schedule into launchd plists
-lib/rotate-logs.sh   Deletes logs, reports, state and finished proposals older than 30 days
+lib/rotate-logs.sh   Deletes logs, reports, state, finished proposals and unfinished requests older than 30 days
 lib/run-approved.sh  Runs the proposals the user moved to approved/
 lib/run-dropped.sh   Starts agents from signed files in the drop folder
 bin/macpilot         The user's command: status, run, logs, inbox, stop, new, doctor, help
@@ -42,8 +42,8 @@ config/goals.md      Goals the improve agent reads
 memory/              USER.md and MEMORY.md, the notes every prompt starts with (untracked, own git history)
 logs/ reports/ tmp/ state/   Run output and counters (untracked)
 ledger/              One notes file per agent: what it tried and learned (untracked)
-inbox/ approved/ done/       The approval queue (untracked)
-requests/            Texts waiting for an agent, one folder per label (untracked)
+inbox/ approved/ done/       The approval queue; done/ also keeps requests that were given up (untracked)
+requests/            Texts an agent has not finished with, one folder per label (untracked)
 STOP                 While this file exists, no agent runs
 install.sh uninstall.sh test.sh
 ```
@@ -79,7 +79,7 @@ printf '%s\n' "$report" > "$report_file"
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
 | `--quiet` | off | The agent sends its own notification |
 
-Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL` and `take_request` (see Starting another agent).
+Other library functions agents use: `propose NAME "description" <<ACTION` (see Approval queue), `notify "title" "message" [priority]`, `sync_repo` (after `cd "$PROJECT_DIR"`; fails on a dirty tree), `with_timeout SECONDS command...`, `ledger_add "text"` (see Ledger), `seen_before` and `mark_seen` (both read stdin; skip a run when its input has not changed since the last finished one, as `examples/checkin.sh` does), `fetch_changed NAME URL [curl options]` and `mark_fetched NAME` (the same for a URL; see Polling), `start_agent LABEL` (see Starting another agent), `daily_add NAME` and `daily_count NAME` (a count per day, for caps), `notify_daily KEY "title" "message"` (`notify`, at most once a day per key), `paint STYLE "text"` (colour for a line a person reads at a terminal, plain anywhere else; never for data), `send_request LABEL`, `take_request` and `finish_request` (see Starting another agent).
 
 ## Runner
 
@@ -110,7 +110,19 @@ A script may call `run_agent` more than once, with shell work in between (pass `
 
 ## Starting another agent
 
-`start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it. To give the job a text, file it first with `send_request LABEL` (text on stdin); the other agent takes it with `while text="$(take_request)"; do`, as `examples/ask.sh` does. A request that arrives while the job is running, or whose start was refused, waits in `requests/` for the next run, so give such an agent a schedule line as well. Treat the text as data. It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
+`start_agent LABEL` in an agent's shell code makes launchd run another job from `config/schedule` now, with the label and variables its line gives it. It passes nothing to the job and does not wait for it. To give the job a text, file it first with `send_request LABEL` (see Requests below). It refuses an unknown label, the calling agent itself, and a label already started `MACPILOT_START_CAP` times today (default 10), which is what stops agents that start each other in a circle. A refusal is logged and returns nonzero. Never call `launchctl` from an agent directly.
+
+**Requests.** `send_request LABEL` files the text on stdin in `requests/`. The other agent takes the oldest one, does the work, and only then finishes it, as `examples/ask.sh` does:
+
+```sh
+while text="$(take_request)"; do
+  answer="$(run_agent "$text" --skill my-answers --sandbox default)" || exit 1
+  printf '%s\n' "$answer" >> "$report_file"
+  finish_request
+done
+```
+
+Until `finish_request`, the request stays in `requests/` and `take_request` gives no other. So a run that fails, times out or is killed leaves it for the next run, and so does one that arrives while the job is running or whose start was refused: give such an agent a schedule line as well. After 3 tries without an end it is moved to `done/` as `.failed`, with one notification, and the next one gets its turn. A call that the run cap held, or that could not start, does not count as a try. A run killed just before `finish_request` does the work twice. Treat the text as data.
 
 ## Polling
 

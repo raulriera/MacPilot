@@ -1437,6 +1437,11 @@ env >> "$dr/env.log"
 exec /usr/bin/printenv "\$@"
 FAKE
 printf '#!/bin/sh\nexit 0\n' > "$dr/bin/osascript"
+# Models for runs that go wrong: one that fails on one question only, one that
+# is slow, and one during which the agent is killed
+printf '#!/bin/sh\nprompt="$(cat)"\ncase "$prompt" in *poison*) exit 1 ;; esac\nprintf "%%s" "$prompt" | dropmodel\n' > "$dr/bin/pickymodel"
+printf '#!/bin/sh\nsleep 3\nexec dropmodel\n' > "$dr/bin/slowmodel"
+printf '#!/bin/sh\npkill -a -9 -f "%s"\n' "$dr/examples/ask.sh" > "$dr/bin/killmodel"
 chmod +x "$dr/bin/"*
 
 # A clean start, with a working config/.env
@@ -1457,7 +1462,7 @@ with_drops() {
     "$@" sh "$dr/$script" >/dev/null 2>&1
 }
 run_dropped() { with_drops lib/run-dropped.sh MACPILOT_AGENT_NAME=drop "$@"; }
-run_ask() { with_drops examples/ask.sh; }
+run_ask() { with_drops examples/ask.sh "$@"; }
 lines_in() { if [ -f "$1" ]; then grep -c '' "$1"; else echo 0; fi; }
 starts() { lines_in "$dr/launchctl.log"; }
 prompts() { ls "$dr/tmp" | grep -c '^prompt-'; }
@@ -1528,6 +1533,88 @@ run_ask || true
 assert_eq "ask: takes every waiting request, oldest first" "first second" \
   "$(cat "$dr/tmp/prompt-1" "$dr/tmp/prompt-2" | grep -x -e first -e second | tr '\n' ' ' | sed 's/ $//')"
 assert_eq "ask: none is left" "0" "$(waiting)"
+
+# file_request <name> <text> — as if it had been filed at a time of our choice
+file_request() { mkdir -p "$dr/requests/ask"; echo "$2" > "$dr/requests/ask/$1.txt"; }
+# asked — the questions that reached the model and were answered, in order
+asked() { sed -n 's/^\*\*Question:\*\* //p' "$dr"/reports/ask-*.md 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+gave_up() { find "$dr/done" -name '*.failed' | grep -c ''; }
+
+# A run that fails keeps the request and stops there, and the next run answers
+# both, still oldest first
+reset_drops; file_request 1-a first; file_request 2-b second
+assert_fail "requests: a failed run fails" run_ask MACPILOT_RUNNER=false
+assert_eq "requests: a failed run keeps them all" "2 0" "$(waiting) $(prompts)"
+assert_ok "requests: the next run works" run_ask
+assert_eq "requests: the next run answers them, oldest first, once" "first second|0|2" "$(asked)|$(waiting)|$(prompts)"
+assert_ok "requests: a run after that has nothing to do" run_ask
+assert_eq "requests: a finished one is not answered again" "2" "$(prompts)"
+
+# The same for a run that times out, one that is killed, and one whose answer
+# could not be saved
+reset_drops; file_request 1-a first
+sed 's/--max-turns 1/--timeout 1 &/' "$dr/examples/ask.sh" > "$dr/examples/hurry.sh"
+assert_fail "requests: a run that times out fails" with_drops examples/hurry.sh MACPILOT_AGENT_NAME=ask MACPILOT_RUNNER=slowmodel
+assert_eq "requests: a run that times out keeps it" "1 0" "$(waiting) $(prompts)"
+rm -f "$dr/examples/hurry.sh"
+run_ask || true
+assert_eq "requests: answered after a time-out" "first 0" "$(asked) $(waiting)"
+reset_drops; file_request 1-a first
+assert_fail "requests: a killed run fails" run_ask MACPILOT_RUNNER=killmodel
+assert_eq "requests: a killed run keeps it" "1" "$(waiting)"
+run_ask || true
+assert_eq "requests: answered after a kill" "first 0" "$(asked) $(waiting)"
+reset_drops; file_request 1-a first; mkdir -p "$dr/reports/ask-$(date +%Y%m%d).md"
+assert_fail "requests: an answer that cannot be saved fails" run_ask
+assert_eq "requests: an answer that cannot be saved keeps it" "1" "$(waiting)"
+
+# Held by the daily cap, or a model that cannot be started: that is not the
+# request's fault, so however often it happens it is not given up
+reset_drops; file_request 1-a first
+for n in 1 2 3 4 5; do run_ask MACPILOT_RUN_CAP=0 || true; done
+for n in 1 2 3 4 5; do run_ask MACPILOT_RUNNER=no-such-model || true; done
+assert_eq "requests: held by the cap: kept, however often" "1 0 0" "$(waiting) $(prompts) $(gave_up)"
+run_ask || true
+assert_eq "requests: answered once the cap allows it" "first 0" "$(asked) $(waiting)"
+reset_drops; file_request 1-a first; file_request 2-b second
+assert_fail "requests: the cap is reached halfway" run_ask MACPILOT_RUN_CAP=1
+assert_eq "requests: one answered, one kept" "first 1" "$(asked) $(waiting)"
+
+# One that fails every time holds up the next ones for three runs, and is then
+# set aside with one notice. Its text goes into no log and no notification.
+reset_drops; file_request 1-a "poison pill"; file_request 2-b second
+for n in 1 2 3; do run_ask MACPILOT_RUNNER=pickymodel || true; done
+assert_eq "requests: three failures: nothing given up or overtaken yet" "2 0 0" "$(waiting) $(gave_up) $(prompts)"
+assert_ok "requests: the fourth run goes on" run_ask MACPILOT_RUNNER=pickymodel MACPILOT_PING_CAP=20
+assert_eq "requests: the next one is answered" "second 0" "$(asked) $(waiting)"
+assert_eq "requests: the failing one is kept in done/" "poison pill" "$(cat "$dr"/done/*-ask-1-a.failed)"
+run_ask || true
+assert_eq "requests: it cost three calls, and one notice" "4 1 1" \
+  "$(lines_in "$dr/state/runs-$(date +%Y-%m-%d)") $(grep -c 'Gave up' "$dr/curl.log") $(grep -c 'Gave up' "$dr/logs/ask.log")"
+assert_eq "requests: its text is in no log or notification" "0" "$(grep -rl 'poison' "$dr/logs" "$dr/state" "$dr/curl.log" | grep -c '')"
+mv "$dr"/done/*-ask-1-a.failed "$dr/requests/ask/1-again.txt"
+run_ask || true
+assert_eq "requests: moved back, it is tried again" "second poison pill" "$(asked)"
+
+# Two runs at once: the second leaves alone what the first has in hand
+reset_drops; file_request 1-a first
+run_ask MACPILOT_RUNNER=slowmodel &
+n=0; while [ ! -e "$dr/state/runs-$(date +%Y-%m-%d)" ] && [ "$n" -lt 100 ]; do sleep 0.1; n=$((n + 1)); done
+assert_ok "requests: a second run at the same time is fine" run_ask
+assert_eq "requests: the second run takes nothing, and it still counts as waiting" "1 0" "$(waiting) $(prompts)"
+wait $! || true
+assert_eq "requests: answered once by the first run" "first 0 1" "$(asked) $(waiting) $(prompts)"
+# The process id of a run that is gone can belong to another program later
+reset_drops; file_request "1-a.1.$$" first
+run_ask || true
+assert_eq "requests: another program with the old process id does not hold it" "first 0" "$(asked) $(waiting)"
+
+# An agent written before finish_request: it ends instead of going in circles
+reset_drops; file_request 1-a first; file_request 2-b second
+grep -v finish_request "$dr/examples/ask.sh" > "$dr/examples/old.sh"
+with_drops examples/old.sh MACPILOT_AGENT_NAME=ask || true
+rm -f "$dr/examples/old.sh"
+assert_eq "requests: a loop that never finishes one gets one a run" "2 1" "$(waiting) $(prompts)"
 
 # A request is only for the agent it names
 reset_drops
@@ -1737,7 +1824,7 @@ sh "$dr/lib/rotate-logs.sh" 0 >/dev/null
 assert_eq "rotate: an old rejected file is kept" "1" "$(ls "$dr/done" | grep -c 'old\.txt\.rejected$')"
 assert_eq "rotate: a used signature is remembered" "1" "$(ls "$dr/state" | grep -c '^drop-used-')"
 
-# Requests nobody took age out
+# Requests nobody finished age out
 reset_drops; mkdir -p "$dr/requests/ask"
 touch -t 202001010000 "$dr/requests/ask/1-old.txt"; touch "$dr/requests/ask/2-new.txt"
 sh "$dr/lib/rotate-logs.sh" >/dev/null
@@ -2020,6 +2107,9 @@ assert_eq "status: yellow only once the cap is reached" "0 1" \
 rm -f "$mc/state/runs-"*
 mkdir -p "$mc/inbox"; printf '#!/bin/sh\n# MacPilot proposal from improve, 2026-12-12 05:00\n# Apply the proposed changes\ntouch "%s/applied"\n' "$mc" > "$mc/inbox/improve-1.sh"
 assert_eq "status: counts what is waiting" "1" "$(macpilot | cells | grep -c '^Proposals  *1$')"
+mkdir -p "$mc/requests/ask"; touch "$mc/requests/ask/1-new.txt" "$mc/requests/ask/2-failed.1.99999.txt" "$mc/requests/ask/3-half"
+assert_eq "status: counts requests that wait, tried before or not" "1" "$(macpilot | cells | grep -c '^Requests  *2$')"
+rm -rf "${mc:?}/requests"
 
 # STOP: the command keeps working, a job does not
 assert_ok "stop: creates STOP" macpilot sh -c 'sh "$0" stop >/dev/null && test -e "$1/STOP"' "$mc/bin/macpilot" "$mc"

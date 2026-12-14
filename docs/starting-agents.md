@@ -21,5 +21,5 @@ flowchart TD
 
 - **Only jobs in `config/schedule` can be started.**
 - **The daily limit ends circles** of agents that keep starting each other.
-- **To pass a text along**, the caller files a request first; the other agent takes it when it runs.
+- **To pass a text along**, the caller files a [request](requests.md) first; the other agent takes it when it runs.
 - **The started job still obeys `STOP`.**

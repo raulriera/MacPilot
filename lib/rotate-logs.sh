@@ -1,6 +1,6 @@
 #!/bin/sh
 # rotate-logs.sh — delete logs, reports, state counters, finished proposals
-# (done/) and requests no agent took (requests/) older than N days.
+# (done/) and requests no agent finished (requests/) older than N days.
 # Proposals waiting in inbox/ are never deleted.
 #
 # Usage:

@@ -23,6 +23,7 @@ flowchart TD
 | [The approval queue](approval-queue.md) | How anything outward waits for you |
 | [Polling](polling.md) | How an agent checks often but calls the model rarely |
 | [Agents starting agents](starting-agents.md) | How one agent hands work to another |
+| [Requests](requests.md) | How a text waits for an agent until it is done with it |
 | [The drop folder](drop-folder.md) | How you start an agent from your phone |
 
 ## The safety rules behind every page

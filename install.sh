@@ -45,7 +45,7 @@ chmod +x "$MACPILOT_DIR"/lib/rotate-logs.sh "$MACPILOT_DIR"/lib/schedule.sh "$MA
 mkdir -p "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
 chmod 700 "$MACPILOT_DIR/inbox" "$MACPILOT_DIR/approved" "$MACPILOT_DIR/done"
 
-# Requests wait in requests/ until the agent they are for takes them
+# Requests wait in requests/ until the agent they are for has finished with them
 mkdir -p "$MACPILOT_DIR/requests"
 chmod 700 "$MACPILOT_DIR/requests"
 
