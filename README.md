@@ -219,14 +219,62 @@ The model CLI is one variable, set in `config/.env`, on a schedule line, or inli
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `MACPILOT_RUNNER` | `claude` | `claude`, `acpx`, `opencode`, or any command that reads a prompt on stdin and prints the answer (e.g. `ollama run llama3`) |
+| `MACPILOT_RUNNER` | `claude` | `claude`, `acpx`, `opencode`, `ollama` ([a model on this Mac](#running-on-a-local-model)), or any command that reads a prompt on stdin and prints the answer (e.g. `llm -m my-model`) |
 | `MACPILOT_AGENT` | `claude` | The agent `acpx` drives (`codex`, `opencode`, `goose`, `gemini`, ...) |
-| `MACPILOT_MODEL` | runner's default | Model id in the runner's own format |
+| `MACPILOT_MODEL` | runner's default | Model id in the runner's own format. `ollama` has no default and needs it |
 | `MACPILOT_RUNNER_ENV` | empty | Names of variables the runner may see, e.g. `CLAUDE_CODE_OAUTH_TOKEN` on a headless Mac |
 
 ```sh
 MACPILOT_RUNNER=acpx MACPILOT_AGENT=codex DIGEST_TOPICS="Swift" ./examples/digest.sh
 ```
+
+## Running on a local model
+
+With [Ollama](https://ollama.com) (0.9 or later) the model runs on your Mac, with no cloud service and no account. Install it, start its server, and pull a model that fits your memory:
+
+```sh
+brew install ollama
+brew services start ollama
+ollama pull qwen3:8b
+```
+
+Give the model room to read. Ollama's default context can be shorter than an agent's prompt, and what does not fit is dropped without an error. This makes a copy of the model with a larger one:
+
+```sh
+printf 'FROM qwen3:8b\nPARAMETER num_ctx 32768\n' > "$TMPDIR/Modelfile"
+ollama create macpilot -f "$TMPDIR/Modelfile"
+```
+
+Then name it in `config/.env`, and check the setup:
+
+```sh
+MACPILOT_RUNNER=ollama
+MACPILOT_MODEL=macpilot
+```
+
+```sh
+bin/macpilot doctor
+```
+
+A local model has no tools. It reads the prompt and answers; it cannot open a file, write one or run anything. The agents that need only that work as they are, because their script gathers the data and saves the answer:
+
+| Agent | With `ollama` |
+|---|---|
+| `ask`, `brief`, `checkin`, `digest`, `dream`, `triage-github`, `week-ahead`, `example` | Works |
+| `test-xcode-project` | Runs the tests and reports what failed, but writes no fix plan: that needs the project's source |
+| `improve` | Does not run: it edits files |
+
+An agent that needs tools stops with a notification saying so, before the model is called. To keep it on another model, say so on its line in `config/schedule`:
+
+```
+improve | examples/improve.sh | weekly sun 04:00 | MACPILOT_RUNNER=claude | MACPILOT_MODEL=sonnet
+```
+
+- **Nothing is downloaded by a run.** If the model is missing or the server is down, the agent stops and tells you.
+- **Pick a model that is really local.** Ollama also offers models that run on its own servers; their names end in `cloud`.
+- **Only the model is local.** Agents still fetch what they report on, and `NTFY_TOPIC` still sends notifications through ntfy.
+- **Expect less.** A small model is slower and misses more than a large one. Most agents give it five minutes.
+- **The daily cap still applies.** Local calls cost no quota, so you can raise `MACPILOT_RUN_CAP`.
 
 ## Safety
 

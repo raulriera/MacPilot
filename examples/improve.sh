@@ -5,6 +5,8 @@
 # changed: the model edits a copy in reports/improve-<date>/, and the step that
 # would apply it waits in inbox/ until you approve it. Nothing here needs git,
 # so it works on agents/ and config/schedule even though git ignores them.
+#
+# The one example whose model must edit files, so it needs a runner with tools.
 . "$(dirname "$0")/../lib/macpilot.sh"
 
 cd "$MACPILOT_DIR" || exit 1
@@ -20,7 +22,7 @@ PROPOSAL="$MACPILOT_REPORTS/improve-$TODAY"
 REPORT="$MACPILOT_REPORTS/improve-$TODAY.md"
 
 # Start the proposal as an exact copy of what runs today
-rm -rf "$PROPOSAL"
+rm -rf "$PROPOSAL" "$REPORT"
 mkdir -p "$PROPOSAL/agents" "$MACPILOT_DIR/agents"
 cp -R "$MACPILOT_DIR/agents/." "$PROPOSAL/agents/"
 cp "$MACPILOT_DIR/config/schedule" "$PROPOSAL/schedule"
@@ -44,6 +46,15 @@ ${recent_reports:-(none yet)}" \
   --quiet \
   --sandbox default \
   --allowedTools "Read Edit Write Glob Grep"
+
+# A model that has no tools, or ran out of turns, answers without having written
+# the report. Whatever it says then, it did not do the work.
+if [ ! -s "$REPORT" ]; then
+  rm -rf "$PROPOSAL"
+  echo "The model wrote no report, so nothing is proposed. This agent needs a runner with tools." >&2
+  notify "MacPilot: $AGENT_NAME" "The model wrote no report, so nothing is proposed. This agent needs a runner with tools." "high"
+  exit 1
+fi
 
 # What did the model change? Compare the copy with what runs today.
 changes="$( { diff -rq "$MACPILOT_DIR/agents" "$PROPOSAL/agents" || true

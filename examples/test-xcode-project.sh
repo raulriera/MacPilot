@@ -21,7 +21,9 @@ report_file="$MACPILOT_REPORTS/${AGENT_NAME}-${today}.md"
 
 # The tests run here, in shell: xcodebuild needs the simulators, DerivedData
 # and the Keychain, none of which a sandboxed model process should touch. The
-# model is only called when something failed, and then only reads files.
+# model is only called when something failed, and then only reads files: it
+# cannot explain a failure without the project's source, so the fix plan needs
+# a runner with tools. The report of what failed does not.
 scheme="${SCHEME:-$(xcodebuild -list -json 2>/dev/null \
   | jq -r '(.project.schemes // .workspace.schemes // [])[0] // empty' 2>/dev/null || true)}"
 
@@ -32,7 +34,6 @@ if [ -z "$scheme" ]; then
 fi
 
 test_log="$MACPILOT_TMP/${AGENT_NAME}-xcodebuild.log"
-test_summary="$MACPILOT_TMP/${AGENT_NAME}-xcodebuild.txt"
 
 echo "--- Running tests: scheme $scheme on $SIMULATOR_DESTINATION ---"
 with_timeout "${TEST_TIMEOUT:-1800}" xcodebuild test \
@@ -57,26 +58,44 @@ if [ "$test_exit" -eq 0 ]; then
   exit 0
 fi
 
-# Red: hand the model the failure lines and the end of the log, not all of it
-{
-  echo "xcodebuild exit code: $test_exit (scheme $scheme, destination $SIMULATOR_DESTINATION)"
-  echo ""
-  echo "== Failures and errors =="
-  grep -E 'error:|: failed|Test Case .* failed|\*\* (TEST|BUILD) FAILED \*\*|Testing failed' "$test_log" | head -100 || true
-  echo ""
-  echo "== Last 80 lines of output =="
-  tail -80 "$test_log"
-} > "$test_summary"
+# Red: write down what failed first, so the report is there even when the model
+# cannot be called, then add its fix plan. The model gets the failure lines and
+# the end of the log, not all of it.
+failures="$(grep -E 'error:|: failed|Test Case .* failed|\*\* (TEST|BUILD) FAILED \*\*|Testing failed' "$test_log" | head -100 || true)"
+log_end="$(tail -80 "$test_log")"
 rm -f "$test_log"
+{
+  echo "# Test run: $AGENT_NAME"
+  echo "**$(date +%Y-%m-%d)** · scheme \`$scheme\` · $SIMULATOR_DESTINATION"
+  echo ""
+  echo "Tests failed (xcodebuild exit code $test_exit). ${executed}"
+  echo ""
+  echo '```'
+  printf '%s\n' "${failures:-$log_end}"
+  echo '```'
+} > "$report_file"
 
-run_agent "Project folder: $(pwd)
+if plan="$(run_agent "Project folder: $(pwd)
 Scheme: $scheme
-Results file: $test_summary
-Report path: $report_file" \
+Destination: $SIMULATOR_DESTINATION
+xcodebuild exit code: $test_exit
+
+Failures and errors:
+$failures
+
+Last 80 lines of output:
+$log_end" \
   --skill test-xcode-project \
   --max-turns 15 \
   --timeout 600 \
   --sandbox default \
-  --allowedTools "Read Write Glob Grep"
-
-rm -f "$test_summary"
+  --quiet \
+  --allowedTools "Read Glob Grep")" && [ -n "$plan" ]; then
+  printf '\n%s\n' "$plan" >> "$report_file"
+  echo "Tests failed. $executed Fix plan: $report_file"
+  notify "MacPilot: $AGENT_NAME" "Tests failed. $executed Fix plan: $report_file" "high"
+else
+  echo "Tests failed. $executed No fix plan; the failures are in $report_file" >&2
+  notify "MacPilot: $AGENT_NAME" "Tests failed. $executed No fix plan; the failures are in $report_file" "high"
+  exit 1
+fi

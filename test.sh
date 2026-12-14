@@ -487,6 +487,49 @@ assert_eq "custom runner: prompt on stdin" "the prompt" "$(tail -1 "$rt/out/stdi
 # A runner that is not installed fails before anything runs
 assert_fail "missing runner fails" run_probe MACPILOT_RUNNER=no-such-runner
 
+# ollama: a fake that has one model, my-model. Like the real one, "show" fails
+# for a model that is not there, and "run" would download it. Set OLLAMA_DOWN
+# (passed with MACPILOT_RUNNER_ENV) for a server that does not answer.
+cat > "$rt/bin/ollama" <<FAKE
+#!/bin/sh
+echo "\$1" >> "$rt/out/ollama-calls"
+[ -z "\$OLLAMA_DOWN" ] || { echo "Error: could not connect to ollama server" >&2; exit 1; }
+case "\$1" in
+  show) [ "\$2" = my-model ] && echo "  Model" || { echo "Error: model '\$2' not found" >&2; exit 1; } ;;
+  run)  printf '%s\n' "\$@" > "$rt/out/argv"; cat > "$rt/out/stdin"; echo "answer from ollama" ;;
+esac
+FAKE
+chmod +x "$rt/bin/ollama"
+cat > "$rt/agents/plain.sh" <<'PROBE'
+#!/bin/sh
+. "$(dirname "$0")/../lib/macpilot.sh"
+run_agent "the prompt" --model opus --max-turns 7
+PROBE
+run_ollama() {
+  script="$1"; shift
+  rm -f "$rt/out/argv" "$rt/out/ollama-calls"
+  env -i HOME="$rt/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=ollama MACPILOT_MODEL=my-model \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
+    "$@" sh "$rt/agents/$script.sh" 2>&1
+}
+ollama_calls() { cat "$rt/out/ollama-calls" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'; }
+out="$(run_ollama plain)"
+assert_eq "ollama runner: plain text result" "answer from ollama" "$out"
+assert_eq "ollama runner: the model from MACPILOT_MODEL, thinking hidden" "run --hidethinking my-model" "$(argv)"
+assert_eq "ollama runner: system prompt first, prompt last, on stdin" "1 the prompt" \
+  "$(head -1 "$rt/out/stdin" | grep -c '^You are MacPilot') $(tail -1 "$rt/out/stdin")"
+
+# What it cannot run it refuses in plain words, and never downloads a model
+out="$(run_ollama plain MACPILOT_MODEL=)" && r=ran || r=failed
+assert_eq "ollama runner: no model named is refused" "failed 1 " "$r $(printf '%s\n' "$out" | grep -c 'MACPILOT_MODEL is not set') $(ollama_calls)"
+out="$(run_ollama plain MACPILOT_MODEL=other)" && r=ran || r=failed
+assert_eq "ollama runner: a model that is not there is refused, not downloaded" "failed 1 show" "$r $(printf '%s\n' "$out" | grep -c "model 'other' not found") $(ollama_calls)"
+out="$(run_ollama plain OLLAMA_DOWN=1 MACPILOT_RUNNER_ENV=OLLAMA_DOWN)" && r=ran || r=failed
+assert_eq "ollama runner: a server that does not answer is named" "failed 1 show" "$r $(printf '%s\n' "$out" | grep -c 'could not connect') $(ollama_calls)"
+out="$(run_ollama probe)" && r=ran || r=failed
+assert_eq "ollama runner: an agent that needs tools is refused" "failed 1 " "$r $(printf '%s\n' "$out" | grep -c 'ollama has no tools and this agent needs them (Read Write)') $(ollama_calls)"
+assert_eq "ollama runner: each refusal is in the log" "3 1" "$(grep -c '^ERROR: ' "$rt/logs/plain.log") $(grep -c '^ERROR: ollama has no tools' "$rt/logs/probe.log")"
+
 # --skill: the SKILL.md next to the script, without its front matter, goes
 # in front of the run's inputs
 mkdir -p "$rt/agents/skills/greet"
@@ -565,6 +608,30 @@ run_probe MACPILOT_RUNNER=envrunner SOME_API_KEY=secret RUNNER_TOKEN=tok \
 assert_eq "runner env: named variable passed" "RUNNER_TOKEN=tok" "$(grep '^RUNNER_TOKEN=' "$rt/out/env")"
 assert_eq "runner env: secret still not inherited" "0" "$(grep -c '^SOME_API_KEY=' "$rt/out/env")"
 
+# Nor does asking whether the local model is there give them away
+mkdir -p "$rt/envbin"
+cat > "$rt/envbin/ollama" <<FAKE
+#!/bin/sh
+env >> "$rt/out/ollama-env"
+echo "answer"
+FAKE
+chmod +x "$rt/envbin/ollama"
+run_ollama plain PATH="$rt/envbin:/usr/bin:/bin" SOME_API_KEY=secret >/dev/null
+assert_eq "runner env: ollama is asked twice and never sees a secret" "2 0" \
+  "$(grep -c '^HOME=' "$rt/out/ollama-env") $(grep -c '^SOME_API_KEY=' "$rt/out/ollama-env")"
+
+# A runner that hangs is killed, not only the shell around it
+cat > "$rt/bin/hangrunner" <<FAKE
+#!/bin/sh
+echo \$\$ > "$rt/out/hang-pid"
+exec sleep 60
+FAKE
+chmod +x "$rt/bin/hangrunner"
+printf '%s\n' '#!/bin/sh' '. "$(dirname "$0")/../lib/macpilot.sh"' 'run_agent "x" --timeout 1' > "$rt/agents/hang.sh"
+assert_fail "timeout: a run that hangs fails" env -i HOME="$rt/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=hangrunner \
+  PATH="$rt/bin:/usr/bin:/bin" sh "$rt/agents/hang.sh"
+assert_fail "timeout: and its process is gone" kill -0 "$(cat "$rt/out/hang-pid")"
+
 # A normal result notifies; a MACPILOT_OK result does not
 rm -rf "$rt/state" "$rt/out/curl"
 run_notifying MACPILOT_RUNNER=myrunner
@@ -607,8 +674,13 @@ assert_fail "run cap: by default the next is refused" run_probe MACPILOT_RUNNER=
 rm -rf "$rt/state"
 run_skilled PROBE_SKILL=nope >/dev/null || true
 run_probe MACPILOT_RUNNER=nosuchrunner >/dev/null || true
+run_ollama plain MACPILOT_MODEL=other >/dev/null || true
+run_ollama probe >/dev/null || true
 touch "$rt/STOP"; run_probe MACPILOT_RUNNER=myrunner >/dev/null; rm -f "$rt/STOP"
-assert_eq "run cap: a missing skill, a missing runner and STOP count nothing" "" "$(runs_today)"
+assert_eq "run cap: a missing skill, runner, local model or tools, and STOP count nothing" "" "$(runs_today)"
+run_ollama plain >/dev/null
+assert_eq "run cap: a local model's call counts" "plain" "$(runs_today)"
+rm -rf "$rt/state"
 
 # An agent that calls the model twice: the first runs, the second is refused
 # and ends the script, unless the script says otherwise
@@ -700,7 +772,19 @@ for expect in \
   link-in-reports=denied link-in-tmp=denied move-link-in=denied rename-a-report=allowed replace-reports=denied; do
   assert_eq "sandbox: $expect" "$expect" "$(printf '%s\n' "$sandbox_out" | grep "^${expect%%=*}=")"
 done
-assert_eq "sandbox: named in the log" "1" "$(grep -c 'sandbox: default' "$rt/logs/sandboxed.log")"
+# The ollama client needs to read its own folder and to reach its server on
+# localhost. Nothing listens on port 1: "refused" means the sandbox let it try.
+mkdir -p "$sbhome/.ollama" "$rt/ollamabin"; echo key > "$sbhome/.ollama/id"
+cat > "$rt/ollamabin/ollama" <<FAKE
+#!/bin/sh
+[ "\$1" = run ] || exit 0
+cat "$sbhome/.ollama/id"
+/usr/bin/nc -v -w 2 127.0.0.1 1 2>&1 </dev/null | grep -o 'refused'
+FAKE
+chmod +x "$rt/ollamabin/ollama"
+assert_eq "sandbox: the ollama client reads its folder and reaches localhost" "key|refused" \
+  "$(run_sandboxed MACPILOT_RUNNER=ollama MACPILOT_MODEL=my-model PATH="$rt/ollamabin:/usr/bin:/bin" | tr '\n' '|' | sed 's/|$//')"
+assert_eq "sandbox: named in the log" "1" "$(grep -c 'runner: sbrunner.*sandbox: default' "$rt/logs/sandboxed.log")"
 
 # A missing profile is an error, never an unsandboxed run
 rm -f "$rt/reports/probe"
@@ -741,6 +825,23 @@ run_improve() {
     PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
     sh "$rt/examples/improve.sh" >/dev/null 2>&1
 }
+# The examples that need tools are the ones README.md says a local model cannot
+# run. The others must keep to a prompt and an answer.
+assert_eq "local model: only two examples need tools" "improve.sh test-xcode-project.sh" \
+  "$(cd "$MACPILOT_DIR/examples" && grep -l -e '--allowedTools' ./*.sh | sed 's|./||' | tr '\n' ' ' | sed 's/ $//')"
+
+# A model without tools answers but edits nothing and writes no report
+rm -rf "$rt/reports"; mkdir -p "$rt/reports"
+improve_with() {
+  env -i HOME="$sbhome" MACPILOT_NOTIFY=false "$@" \
+    PATH="$rt/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" sh "$rt/examples/improve.sh" 2>&1
+}
+out="$(improve_with MACPILOT_RUNNER=myrunner)" && r=ran || r=failed
+assert_eq "improve: an answer without a report is a failure, and nothing is proposed" "failed 1 " \
+  "$r $(printf '%s\n' "$out" | grep -c 'needs a runner with tools') $(find "$rt/reports" "$rt/inbox" -mindepth 1)"
+out="$(improve_with MACPILOT_RUNNER=ollama MACPILOT_MODEL=my-model)" && r=ran || r=failed
+assert_eq "improve: ollama is refused before it is called" "failed 1" "$r $(printf '%s\n' "$out" | grep -c 'ollama has no tools')"
+
 live_agent="$(cat "$rt/agents/mine.sh")"
 live_schedule="$(cat "$rt/config/schedule")"
 
@@ -858,9 +959,7 @@ FAKE
 cat > "$rt/bin/planner" <<FAKE
 #!/bin/sh
 cat > "$rt/reports/planner-stdin"
-summary="$rt/tmp/test-xcode-project-xcodebuild.txt"
-cp "\$summary" "$rt/reports/planner-summary" 2>/dev/null
-echo "fix plan written"
+echo "## Fix plan"
 FAKE
 chmod +x "$rt/bin/xcodebuild" "$rt/bin/planner"
 
@@ -872,7 +971,7 @@ run_xcode_agent() {
   env -i HOME="$sbhome" MACPILOT_NOTIFY=false MACPILOT_RUNNER=planner \
     PROJECT_DIR="$rt/proj" TEST_PLAN=Unit \
     PATH="$rt/bin:$xcode_tools:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/bin:/bin" \
-    sh "$rt/examples/test-xcode-project.sh" 2>/dev/null
+    "$@" sh "$rt/examples/test-xcode-project.sh" 2>/dev/null
 }
 
 # Green: a report from shell, no model run
@@ -887,11 +986,15 @@ assert_eq "xcode: scheme, test plan and destination passed" \
 # Red: the model is called and shown the failure, not asked to run anything
 touch "$rt/xcode-fails"
 out="$(run_xcode_agent)"
-assert_eq "xcode red: model called" "fix plan written" "$(printf '%s\n' "$out" | tail -1)"
-assert_ok "xcode red: model shown the failing test" grep -q "testLogin.*failed" "$rt/reports/planner-summary"
-assert_eq "xcode red: model shown the exit code" "1" "$(grep -c 'xcodebuild exit code: 65' "$rt/reports/planner-summary")"
-assert_ok "xcode red: prompt names the summary file" grep -q 'test-xcode-project-xcodebuild.txt' "$rt/reports/planner-stdin"
+xcode_report="$(echo "$rt"/reports/test-xcode-project-*.md)"
+assert_eq "xcode red: says where the fix plan is" "1" "$(printf '%s\n' "$out" | grep -c "^Tests failed. Executed 3 tests, with 1 failure .* Fix plan: $xcode_report")"
+assert_ok "xcode red: model shown the failing test" grep -q "testLogin.*failed" "$rt/reports/planner-stdin"
+assert_eq "xcode red: model shown the exit code" "1" "$(grep -c 'xcodebuild exit code: 65' "$rt/reports/planner-stdin")"
+assert_eq "xcode red: the report has the failure, then the answer" "1 ## Fix plan" "$(grep -c "testLogin.*failed" "$xcode_report") $(tail -1 "$xcode_report")"
 assert_eq "xcode red: model ran sandboxed" "1" "$(tail -5 "$rt/logs/test-xcode-project.log" | grep -c 'sandbox: default')"
+# A runner without tools cannot read the project: the report says what failed
+assert_fail "xcode red: no fix plan is a failure" run_xcode_agent MACPILOT_RUNNER=ollama MACPILOT_MODEL=my-model
+assert_eq "xcode red: the failures are still reported" "1 0" "$(grep -c "testLogin.*failed" "$xcode_report") $(grep -c 'Fix plan' "$xcode_report")"
 rm -f "$rt/xcode-fails"
 
 # ============================================================
@@ -1811,13 +1914,12 @@ case "\$1" in
   issue) [ ! -e "$srv/fail" ] && cat "$srv/issues" ;;
 esac
 FAKE
-# A fake model that counts its calls and, unless told not to, writes the report
+# A fake model that counts its calls and answers with a report, or with SAY
 cat > "$rt/bin/triager" <<FAKE
 #!/bin/sh
 echo call >> "$rt/reports/speaker-calls"
-report="\$(sed -n 's/^Report path: //p')"
-[ "\$SAY" = "no report" ] || echo "triaged" > "\$report"
-echo "\${SAY:-done}"
+cat > "$rt/reports/triager-stdin"
+[ "\$SAY" = nothing ] || echo "\${SAY:-triaged}"
 FAKE
 chmod +x "$rt/bin/gh" "$rt/bin/triager"
 triage() { run_example triage-github.sh MACPILOT_RUNNER=triager MACPILOT_PING_CAP=99 GITHUB_REPO=owner/repo "$@"; }
@@ -1828,6 +1930,11 @@ assert_ok "triage: tried again after a failed run" triage
 assert_eq "triage: tried again, the model is called" "1" "$(calls)"
 triage
 assert_eq "triage: same issues, no second call" "1" "$(calls)"
+assert_ok "triage: works with a model that has no tools" triage MACPILOT_RUNNER=ollama MACPILOT_MODEL=my-model MACPILOT_AGENT_NAME=triage-local
+assert_eq "triage: whose answer is the report" "answer from ollama" "$(cat "$rt/reports/triage-local-$(date +%Y%m%d).md")"
+rm -f "$rt"/reports/triage-local-*
+assert_eq "triage: the answer is the report" "triaged" "$(cat "$rt/reports/triage-github-$(date +%Y%m%d).md")"
+assert_eq "triage: the issues are in the prompt" '[{"number":1,"title":"Crash","body":""}]' "$(tail -1 "$rt/reports/triager-stdin")"
 triage MACPILOT_AGENT_NAME=triage-other
 assert_eq "triage: each label has its own report" "2" "$(ls "$rt/reports" | grep -c '\.md$')"
 assert_eq "triage: each label calls the model for itself" "2" "$(calls)"
@@ -1836,12 +1943,13 @@ echo '[{"number":2,"title":"Slow"},{"number":1,"title":"Crash"}]' > "$srv/issues
 triage
 assert_eq "triage: a new issue calls the model again" "2" "$(calls)"
 
-# An answer without a report, even with one from earlier in the day, is not done
-echo '[{"number":3,"title":"Leak"}]' > "$srv/issues"
-touch -t 202001010000 "$rt"/reports/*.md
-assert_fail "triage: no report written is a failure" triage SAY="no report"
+# No answer is not done, and leaves an earlier report alone. A long body is cut.
+printf '[{"number":3,"title":"Leak","body":"%s"}]' "$(head -c 3000 /dev/zero | tr '\0' x)" > "$srv/issues"
+assert_fail "triage: no answer is a failure" triage SAY=nothing
+assert_eq "triage: the earlier report stands" "triaged" "$(cat "$rt/reports/triage-github-$(date +%Y%m%d).md")"
+assert_eq "triage: a long issue is cut at 2000 characters" "2000" "$(tail -1 "$rt/reports/triager-stdin" | jq -r '.[0].body | length')"
 triage
-assert_eq "triage: tried again after a run that wrote no report" "4" "$(calls)"
+assert_eq "triage: tried again after a run that gave no answer" "4" "$(calls)"
 rm -f "$rt/reports/speaker-calls"; printf 'call\ncall\n' > "$rt/reports/speaker-calls"
 rm -f "$rt/out/curl"; touch "$srv/fail"
 assert_fail "triage: a failed fetch fails" triage
@@ -1974,7 +2082,7 @@ assert_ok "new: the script can be run" test -x "$mc/agents/week-notes.sh"
 assert_eq "new: the skill has its front matter" "name: week-notes" "$(sed -n 2p "$mc/agents/skills/week-notes/SKILL.md")"
 assert_eq "new: a commented line in config/schedule" "# week-notes | agents/week-notes.sh | daily 09:00" "$(tail -1 "$mc/config/schedule")"
 assert_eq "new: the schedule's jobs are unchanged" "hello sweep" "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" sh "$mc/lib/schedule.sh" labels | tr '\n' ' ' | sed 's/ $//')"
-assert_eq "new: the new agent runs with its skill" "ok" "$(env -i HOME="$mc/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner PATH="$mc/fakebin:/usr/bin:/bin" sh "$mc/agents/week-notes.sh" 2>/dev/null)"
+assert_eq "new: the new agent saves the answer as its report" "ok" "$(env -i HOME="$mc/home" MACPILOT_NOTIFY=false MACPILOT_RUNNER=myrunner PATH="$mc/fakebin:/usr/bin:/bin" sh "$mc/agents/week-notes.sh" >/dev/null 2>&1; cat "$mc"/reports/week-notes-*.md)"; rm -f "$mc"/reports/week-notes-*.md
 assert_fail "new: an existing name is refused" cmd new week-notes
 assert_fail "new: a name with a slash is refused" cmd new ../evil
 assert_fail "new: no name is refused" cmd new
@@ -1994,6 +2102,19 @@ assert_eq "doctor: loose .env permissions and a bad secret" "1 1" \
 assert_eq "doctor: never prints the secret" "0" "$(printf '%s\n' "$out" | grep -c tooshort)"
 rm -f "$mc/config/.env"
 assert_eq "doctor: a missing runner" "1" "$(env -i HOME="$mc/home" PATH="/usr/bin:/bin" MACPILOT_RUNNER=nosuchrunner sh "$mc/bin/macpilot" doctor | cells | grep -c '^FIX    runner not found on PATH: nosuchrunner')"
+
+# doctor and a local model: is it named, and is it there?
+cat > "$mc/fakebin/ollama" <<'FAKE'
+#!/bin/sh
+[ "$2" = my-model ] || { echo "Error: model '$2' not found" >&2; exit 1; }
+FAKE
+chmod +x "$mc/fakebin/ollama"
+doctor_ollama() { env -i HOME="$mc/home" PATH="$mc/fakebin:/usr/bin:/bin" MACPILOT_RUNNER=ollama "$@" sh "$mc/bin/macpilot" doctor | cells; }
+out="$(doctor_ollama MACPILOT_MODEL=my-model)"
+assert_eq "doctor: a local model that is ready, and what it cannot do" "1 1 1" \
+  "$(printf '%s\n' "$out" | grep -c '^ok     runner found: ollama') $(printf '%s\n' "$out" | grep -c '^ok     local model ready: my-model') $(printf '%s\n' "$out" | grep -c '^note   ollama has no tools')"
+assert_eq "doctor: a local model that is not there" "1" "$(doctor_ollama MACPILOT_MODEL=other | grep -c '^FIX    ollama cannot run other')"
+assert_eq "doctor: no local model named" "1" "$(doctor_ollama | grep -c '^FIX    MACPILOT_MODEL is not set')"
 
 # help
 assert_eq "help: lists every command" "12" "$(cmd help | cells | grep -c '^macpilot')"
