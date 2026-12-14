@@ -9,7 +9,7 @@
 #   macpilot run LABEL       run a job now, here, with its schedule line's variables
 #   macpilot logs LABEL [N]  the last N lines of its log (default 40)
 #   macpilot reports [LABEL] the newest reports, or a job's newest report in full
-#   macpilot inbox           the proposals waiting for you
+#   macpilot inbox           the proposals waiting for you, and the last ones decided
 #   macpilot show NAME       print one proposal
 #   macpilot approve NAME    move it to approved/ (only from a terminal)
 #   macpilot reject NAME     move it to done/ as .rejected, unrun
@@ -225,12 +225,22 @@ need_label() {
 }
 
 # proposal NAME — prints the path of that file in inbox/, or ends the command
+# and says which names there are
 proposal() {
-  [ -n "${1:-}" ] || die "which proposal? macpilot inbox lists them"
-  case "$1" in */*|.*) die "not a proposal name: $1" ;; esac
   _file="$MACPILOT_INBOX/${1%.sh}.sh"
-  [ -f "$_file" ] || die "no proposal named ${1%.sh} in inbox/"
-  echo "$_file"
+  case "$1" in
+    "")     _problem="which proposal?" ;;
+    */*|.*) _problem="not a proposal name: $1." ;;
+    *)
+      if [ -f "$_file" ]; then
+        echo "$_file"
+        return 0
+      fi
+      _problem="no proposal named ${1%.sh} is waiting."
+      ;;
+  esac
+  _names="$(waiting_proposals | paste -s -d ' ' -)"
+  die "$_problem ${_names:+Waiting: }${_names:-Nothing is waiting.}"
 }
 
 # last_run LABEL — prints "when|result". When is the last time anything was
@@ -296,6 +306,7 @@ reports() {
     box "$(basename "$_file" .md)" "$(date -r "$_file" '+%Y-%m-%d %H:%M')"
     lines page < "$_file"
     end_box
+    decided "$1"
     return 0
   fi
   box "Reports" "macpilot reports LABEL"
@@ -313,6 +324,7 @@ $_files
 FILES
   fi
   end_box
+  decided
 }
 
 # capped HEAD NAME CAP — how much of a daily cap is used, yellow once it is
@@ -393,10 +405,13 @@ TABLE
   end_box
 
   box "Waiting for you" "macpilot inbox"
+  _names="$(waiting_proposals)"
   waiting "Proposals" "$(count_files "$MACPILOT_INBOX" '*.sh')"
   waiting "Approved, not run yet" "$(count_files "$MACPILOT_APPROVED" '*.sh')"
   waiting "Requests" "$(count_files "$MACPILOT_REQUESTS" '*.txt')"
+  proposal_entries "$_names" DIVIDED
   end_box
+  decided
 
   _file="$(newest_reports | head -1)"
   if [ -n "$_file" ]; then
@@ -411,25 +426,73 @@ waiting() {
   if [ "$2" -gt 0 ]; then entry 24 "$1" "$2" "" yellow; else entry 24 "$1" "$2"; fi
 }
 
+# waiting_proposals — the names of the proposals in inbox/, one per line
+waiting_proposals() {
+  for _file in "$MACPILOT_INBOX"/*.sh; do
+    [ ! -f "$_file" ] || basename "$_file" .sh
+  done
+}
+
+# proposal_entries NAMES [DIVIDED] — those proposals, as entries of the open box:
+# what each does, who proposed it, and the commands that decide on it, ready to
+# copy. With DIVIDED the first one gets a line above it as well.
+proposal_entries() {
+  _divided="${2:-}"
+  while IFS= read -r _name; do
+    [ -n "$_name" ] || continue
+    [ -z "$_divided" ] || divider
+    _divided=DIVIDED
+    _file="$MACPILOT_INBOX/$_name.sh"
+    entry 11 "Proposal" "$_name" "" bold
+    entry 11 "Does" "$(proposal_does "$_file")"
+    entry 11 "Proposed" "$(sed -n '2s/^# MacPilot proposal //p' "$_file")"
+    entry 11 "To read" "macpilot show $_name" "" cyan
+    entry 11 "To approve" "macpilot approve $_name" "" cyan
+    entry 11 "To reject" "macpilot reject $_name" "" cyan
+  done <<NAMES
+$1
+NAMES
+}
+
+# decided [LABEL] — a box with the last three proposals that ended, newest
+# first, or the last three of one agent; no box when there are none. They are
+# the files in done/, named <time>-<name>.sh with the outcome after it (see
+# Proposal outcomes in lib/macpilot.sh). It is here because a report is written
+# before you decide on what it proposes, so the report cannot say.
+decided() {
+  settle_proposals
+  _count=0
+  while IFS= read -r _file; do
+    [ -n "$_file" ] && [ "$_count" -lt 3 ] || break
+    _from="$(proposal_from "$MACPILOT_DONE/$_file")"
+    [ -z "${1:-}" ] || [ "$_from" = "$1" ] || continue
+    case "$_file" in
+      *.sh)           _outcome=Applied _style=green ;;
+      *.sh.failed)    _outcome=Failed _style=red ;;
+      *.sh.rejected)  _outcome=Rejected _style=yellow ;;
+      *.sh.withdrawn) _outcome=Withdrawn _style=dim ;;
+      # Filed by hand: the mark it was given
+      *)              _outcome="${_file##*.}" _style=dim ;;
+    esac
+    _when="$(printf '%s' "$_file" | sed 's/^\(....\)\(..\)\(..\)-\(..\)\(..\).*/\1-\2-\3 \4:\5/')"
+    _name="${_file#????????-??????-}"
+    [ "$_count" -gt 0 ] || box "Decided" "done/"
+    entry 11 "$_outcome" "${_name%.sh*}, $_when" "$_style"
+    entry 11 "" "$(proposal_does "$MACPILOT_DONE/$_file")"
+    _count=$((_count + 1))
+  done <<FILES
+$(find "$MACPILOT_DONE" -type f -name '[0-9]*-[0-9]*-*.sh*' | sed 's|.*/||' | grep -E '^[0-9]{8}-[0-9]{6}-.+\.sh(\.[a-z]+)?$' | sort -r)
+FILES
+  [ "$_count" -eq 0 ] || end_box
+}
+
 inbox() {
   box "Waiting for you" "macpilot show NAME"
-  _any=false
-  for _file in "$MACPILOT_INBOX"/*.sh; do
-    [ -f "$_file" ] || continue
-    [ "$_any" = false ] || divider
-    _any=true
-    # Line 2 says who proposed it and when, line 3 what it does
-    entry 11 "Proposal" "$(basename "$_file" .sh)" "" bold
-    entry 11 "Does" "$(sed -n '3s/^# //p' "$_file")"
-    entry 11 "Proposed" "$(sed -n '2s/^# MacPilot proposal //p' "$_file")"
-  done
-  if [ "$_any" = true ]; then
-    divider
-    entry 0 "" "macpilot show NAME, then macpilot approve NAME or macpilot reject NAME" "" dim
-  else
-    entry 0 "" "Nothing is waiting." "" dim
-  fi
+  _names="$(waiting_proposals)"
+  proposal_entries "$_names"
+  [ -n "$_names" ] || entry 0 "" "Nothing is waiting." "" dim
   end_box
+  decided
 }
 
 approve() {
@@ -448,7 +511,7 @@ approve() {
 
 reject() {
   _file="$(proposal "${1:-}")" || exit 1
-  mv "$_file" "$MACPILOT_DONE/$(date +%Y%m%d-%H%M%S)-$(basename "$_file").rejected"
+  finish_proposal "$_file" rejected || die "could not move $(basename "$_file" .sh) to done/"
   echo "$(paint yellow Rejected) $(basename "$_file" .sh). It was not run, and is kept in done/ until log rotation."
 }
 

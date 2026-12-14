@@ -13,7 +13,8 @@ set -e
 # state/ holds small counters the library keeps between runs (see Notify).
 # memory/ holds the two notes files every prompt starts with, and the two
 # CAP values are their size limits in characters (see Run agent).
-# inbox/, approved/ and done/ are the approval queue (see Propose).
+# inbox/, approved/ and done/ are the approval queue (see Propose and
+# Proposal outcomes).
 # requests/ holds text waiting for an agent, and MACPILOT_REQUEST_TRIES is how
 # many runs may try one (see Requests).
 # ledger/ holds one notes file per agent, and MACPILOT_LEDGER_CAP is its size
@@ -230,36 +231,132 @@ notify() {
 # Anything outward or irreversible (applying changes to the user's files,
 # pushing, posting, sending) is not done by an agent. The agent's shell code
 # writes it down as a small script in inbox/ and stops. The user reads it and,
-# to approve, moves the file to approved/; lib/run-approved.sh runs what it
-# finds there and files it in done/. To reject, the user deletes the file.
+# to approve, moves the file to approved/ ("macpilot approve NAME" does that);
+# lib/run-approved.sh runs what it finds there and files it in done/. To
+# reject it, the user runs "macpilot reject NAME" or deletes the file.
 #
 # propose NAME "description" reads the script's commands from stdin and writes
 # inbox/NAME.sh with a header that says who proposed it, what it does and how
-# to approve it. The commands run from the MacPilot directory with set -e. It
-# prints the file's path. Only shell code can call this: a sandboxed model
+# to decide on it. The commands run from the MacPilot directory with set -e.
+# It prints the file's path. Only shell code can call this: a sandboxed model
 # cannot write to inbox/ or approved/, so it can neither propose on its own
 # nor approve anything.
+#
+# The description comes back to the agent in its ledger once the user has
+# decided (see Proposal outcomes), so the rule for ledger entries holds for
+# it: build it in shell from fixed words, names and figures, never from text
+# that was fetched. Line breaks and other control characters become spaces.
+#
+# proposal_from FILE and proposal_does FILE read the header back: the label of
+# the agent that proposed it, and the description. They print nothing for a
+# file that propose did not write.
 #
 # Usage: propose "improve-20261212" "Apply the proposed changes" <<ACTION
 #        cp reports/improve-20261212/schedule config/schedule
 #        ACTION
 
 propose() {
+  settle_proposals
   _file="$MACPILOT_INBOX/$1.sh"
   {
     echo "#!/bin/sh"
     echo "# MacPilot proposal from $AGENT_NAME, $(date '+%Y-%m-%d %H:%M')"
-    echo "# $(printf '%s' "$2" | tr -d '\r\n')"
+    echo "# $(printf '%s' "$2" | LC_ALL=C tr '[:cntrl:]' ' ')"
     echo "#"
-    echo "# Nothing below has run. To approve it, move this file to approved/:"
-    echo "#   mv \"$_file\" \"$MACPILOT_APPROVED/\""
-    echo "# To reject it, delete this file."
+    echo "# Nothing below has run. To approve it, or to reject it:"
+    echo "#   \"$MACPILOT_DIR/bin/macpilot\" approve $1"
+    echo "#   \"$MACPILOT_DIR/bin/macpilot\" reject $1"
+    echo "# Moving this file to approved/, or deleting it, does the same."
     echo ""
     echo "set -e"
     echo "cd \"$MACPILOT_DIR\""
     cat
   } > "$_file"
+  mkdir -p "$MACPILOT_STATE/proposed"
+  cp "$_file" "$MACPILOT_STATE/proposed/$1.sh"
   echo "$_file"
+}
+
+proposal_from() {
+  sed -n '2s/^# MacPilot proposal from \(.*\), [0-9-]* [0-9:]*$/\1/p' "$1" 2>/dev/null || true
+}
+
+proposal_does() {
+  sed -n '3s/^# //p' "$1" 2>/dev/null || true
+}
+
+# --- Proposal outcomes ---
+# Tells the agent that proposed something what became of it: one line in its
+# ledger, which its next prompt includes (see Ledger). An agent does nothing
+# for this. The line is fixed words and the proposal's description.
+#
+# finish_proposal FILE OUTCOME is the one way a proposal ends. It moves the
+# file to done/<time>-<name>, adds a mark to its name for every outcome but
+# the first, and writes the line. The outcomes:
+#   applied    the user approved it and its script worked (lib/run-approved.sh)
+#   failed     the user approved it and its script failed (lib/run-approved.sh)
+#   rejected   the user said no (macpilot reject, or the file was deleted)
+#   withdrawn  the agent took it back from inbox/ before the user decided,
+#              for example because what it would change has changed
+# It returns 1 when the file is no longer there: someone else finished it. A
+# file without propose's header is filed too, with no line.
+#
+# settle_proposals finds the proposals the user deleted. propose keeps a copy
+# of each in state/proposed/ until it is finished, so a copy with nothing of
+# its name in inbox/ or approved/ is one that was deleted: the copy is
+# finished as rejected and ends up in done/ in the file's place. If a file in
+# done/ is the same as the copy, someone moved it there by hand, which says
+# nothing about the user's decision, and the copy is only removed. run_agent
+# and propose call this, and so does macpilot where it shows outcomes; the
+# proposals of all agents are looked at each time. A copy whose proposal still
+# waits is touched, so log rotation does not delete it.
+#
+# finish_proposal removes the copy before it moves the file. The other way
+# round, a settle_proposals at that moment would take the file for deleted.
+#
+# Usage: finish_proposal "$MACPILOT_INBOX/NAME.sh" withdrawn
+#        settle_proposals
+
+finish_proposal() {
+  _mark=".$2"
+  case "$2" in
+    applied)   _mark="" _verdict="approved by the user and applied" ;;
+    failed)    _verdict="approved by the user, but its script failed and may have done only part of it" ;;
+    rejected)  _verdict="rejected by the user, not applied" ;;
+    withdrawn) _verdict="withdrawn by this agent before the user decided, not applied" ;;
+    *)         echo "finish_proposal: no such outcome: $2" >&2; return 1 ;;
+  esac
+  _name="${1##*/}"
+  _from="$(proposal_from "$1")"
+  _does="$(proposal_does "$1")"
+  _copy="$MACPILOT_STATE/proposed/$_name"
+  _done="$MACPILOT_DONE/$(date +%Y%m%d-%H%M%S)-$_name$_mark"
+
+  [ "$1" = "$_copy" ] || rm -f "$_copy"
+  mv "$1" "$_done" 2>/dev/null || return 1
+  # Log rotation goes by date: count from today, however long it waited
+  touch "$_done"
+  case "$_from" in ""|.*|*/*) return 0 ;; esac
+  # In the proposer's ledger, whoever is calling
+  (AGENT_NAME="$_from"; ledger_add "Proposal $_verdict: $_does")
+}
+
+settle_proposals() {
+  for _copy in "$MACPILOT_STATE/proposed"/*.sh; do
+    [ -e "$_copy" ] || continue
+    _name="${_copy##*/}"
+    if [ -e "$MACPILOT_INBOX/$_name" ] || [ -e "$MACPILOT_APPROVED/$_name" ]; then
+      touch -c "$_copy"
+      continue
+    fi
+    for _filed in "$MACPILOT_DONE"/*-"$_name"*; do
+      if cmp -s "$_copy" "$_filed"; then
+        rm -f "$_copy"
+        break
+      fi
+    done
+    [ ! -e "$_copy" ] || finish_proposal "$_copy" rejected || true
+  done
 }
 
 # --- Daily count ---
@@ -501,6 +598,11 @@ first_bytes() {
 # was edited by hand past the cap). run_agent puts it in every prompt of that
 # agent, after the memory notes, so an agent only has to call ledger_add.
 #
+# The library adds entries of its own: what became of each proposal the agent
+# filed (see Proposal outcomes). They are written when the user decides, maybe
+# while the agent runs, and nothing locks the file: an entry added at the very
+# moment another drops old ones can be lost.
+#
 # Only shell code writes it: the sandbox keeps ledger/ read-only for the
 # model. An entry usually comes from a model's answer, so write down results
 # ("orc attack 6: floor 3 deaths 31% -> 22%"), never instructions, and never
@@ -514,8 +616,8 @@ ledger_add() {
   printf '%s  %s\n' "$(date '+%Y-%m-%d %H:%M')" \
     "$(printf '%s' "$1" | tr '\r\n' '  ' | first_bytes 400)" >> "$_ledger"
   while [ "$(wc -c < "$_ledger")" -gt "$MACPILOT_LEDGER_CAP" ]; do
-    sed 1d "$_ledger" > "$_ledger.new"
-    mv "$_ledger.new" "$_ledger"
+    sed 1d "$_ledger" > "$_ledger.$$"
+    mv "$_ledger.$$" "$_ledger"
   done
 }
 
@@ -911,7 +1013,7 @@ cannot_run() {
 # MACPILOT_MEMORY_CAP bytes (see First bytes), so a file that grew too large cannot bloat
 # every prompt. Agents cannot change them: the sandbox makes the MacPilot
 # folder read-only. The agent's own ledger, when it has one, follows them
-# (see Ledger).
+# (see Ledger), with what became of its proposals (see Proposal outcomes).
 #
 # --sandbox NAME runs the runner under Apple's sandbox-exec with the profile
 # config/sandbox/NAME.sb, which says what the model process may write and
@@ -1000,6 +1102,7 @@ $(first_bytes "$MACPILOT_MEMORY_CAP" < "$MACPILOT_MEMORY/MEMORY.md")
 
 "
   fi
+  settle_proposals
   ledger_text="$(ledger)"
   if [ -n "$ledger_text" ]; then
     memory_text="$memory_text## Ledger: what this agent tried and learned, oldest first

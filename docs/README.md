@@ -30,5 +30,5 @@ flowchart TD
 
 - **The model is boxed in.** It can write only to `reports/` and `tmp/`, and cannot read your secrets.
 - **Secrets stay in the script.** The model never receives a key or a private address.
-- **Nothing outward happens alone.** Changes to your files, pushes and messages wait in `inbox/` until you move them to `approved/`.
+- **Nothing outward happens alone.** Changes to your files, pushes and messages wait in `inbox/` until you approve them.
 - **One file stops everything.** While a file named `STOP` exists, no agent runs.

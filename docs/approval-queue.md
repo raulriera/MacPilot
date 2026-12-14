@@ -7,15 +7,21 @@ flowchart TD
   agent["An agent's script wants to do something outward"]
   inbox["It writes a small script into inbox/"]
   you{"You read it"}
-  deleted["You delete it: nothing happens"]
-  approved["You move it to approved/"]
+  rejected["You reject it: nothing runs"]
+  approved["You approve it: it moves to approved/"]
   runner["The runner runs it once"]
-  done["It is filed in done/, marked if it failed"]
+  done["It is filed in done/, marked rejected or failed if it was"]
+  ledger["The outcome goes into the agent's ledger"]
   agent --> inbox --> you
-  you -- no --> deleted
+  you -- no --> rejected --> done
   you -- yes --> approved --> runner --> done
+  done --> ledger
+  ledger -- "its next run knows" --> agent
 ```
 
+- **Four commands are all you need.** `macpilot inbox` lists what waits, and `macpilot show NAME`, `macpilot approve NAME` and `macpilot reject NAME` act on one. Moving the file to `approved/`, or deleting it, works too.
+- **The agent learns what you decided.** One line in its [ledger](memory.md) says the proposal was applied, failed or was rejected, so it knows not to ask for the same thing again.
+- **You see it too.** `macpilot` shows the last decisions under "Decided". A report is written before you decide, so it can still say that a proposal is waiting.
 - **Only a script can propose.** The sandbox stops the model from writing to `inbox/`, `approved/` or `done/`.
-- **Only you can approve**, by moving the file on the Mac. No agent and no file from your phone can do it.
+- **Only you can approve**, on the Mac. No agent and no file from your phone can do it.
 - **A proposal checks that nothing changed** since it was written before it applies anything.
