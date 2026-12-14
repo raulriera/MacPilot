@@ -92,6 +92,7 @@ All in `lib/macpilot.sh`:
 - **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It also denies making symlinks in `reports/` and `tmp/`, because shell code reads and writes there unsandboxed. It does not filter the network. A missing profile is an error.
 - **Quiet result** — an empty result, or one starting with `MACPILOT_OK`, sends no notification.
 - **Ping cap** — at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents.
+- **Run cap** — at most `MACPILOT_RUN_CAP` model calls a day (default 20) across all agents. At the cap `run_agent` returns 1 without starting the runner, logs a `HELD` line and notifies once that day.
 
 ## Memory
 
@@ -101,7 +102,7 @@ Every prompt starts with two small notes files, when they exist: `memory/USER.md
 
 An agent that works on one thing over many runs keeps a ledger: `ledger/<label>.md`, one dated line per entry, oldest first, at most 4,000 characters (the oldest lines drop off). The agent's shell code calls `ledger_add "tried X: result Y"`, and `run_agent` puts the file in that agent's every prompt after the memory notes. This is what lets a run build on the last one: the model proposes, shell tries it, and the result goes in the ledger. Entries are results, never instructions and never text copied from fetched content. The sandbox keeps `ledger/` read-only for the model.
 
-A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
+A script may call `run_agent` more than once, with shell work in between (pass `--quiet` to all but the call whose answer should notify). Each call counts against the run cap, so a later one can be refused after an earlier one ran. `run_agent` has no local variables, so it overwrites `prompt`, `model`, `timeout`, `tools`, `skill`, `result` and `text`: keep anything needed after the call under another name.
 
 ## Starting another agent
 
@@ -182,7 +183,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | `.env` parsing | 6 |
 | A new example agent's required variables | 7 |
 | How `run_agent` builds a runner command, `--skill` | 8 |
-| Runner environment, quiet result, ping cap, `STOP` | 9 |
+| Runner environment, quiet result, ping cap, run cap, `STOP` | 9 |
 | The sandbox profile | 10 |
 | `improve`, `propose`, `lib/run-approved.sh` | 11 |
 | `test-xcode-project` | 12 |

@@ -189,6 +189,7 @@ lines() {
     case "$1:$_line" in
       log:"["*"] FAILED"*)    _style=red ;;
       log:"["*"] OK"*)        _style=green ;;
+      log:"["*"] HELD"*)      _style=yellow ;;
       log:"["*"] STOP file"*) _style=yellow ;;
       page:'```'*)            _style=dim; if [ "$_code" = true ]; then _code=false; else _code=true; fi ;;
       page:"#"*)              _style=bold ;;
@@ -243,11 +244,12 @@ last_run() {
     return 0
   fi
   _when="$(date -r "$_newest" '+%Y-%m-%d %H:%M')"
-  _line="$(grep -E '^\[[0-9-]{10} [0-9:]{8}\] (OK|FAILED|STOP file)' "$MACPILOT_LOGS/$1.log" 2>/dev/null | tail -1)"
+  _line="$(grep -E '^\[[0-9-]{10} [0-9:]{8}\] (OK|FAILED|HELD|STOP file)' "$MACPILOT_LOGS/$1.log" 2>/dev/null | tail -1)"
   case "$_line" in
     "")           _result="ran" ;;
     *"] OK"*)     _result="ok" ;;
     *"] FAILED"*) _result="FAILED" ;;
+    *"] HELD"*)   _result="held by the cap" ;;
     *)            _result="held by STOP" ;;
   esac
   # An outcome from before the last run is marked with its own day
@@ -313,6 +315,15 @@ FILES
   end_box
 }
 
+# capped HEAD NAME CAP — how much of a daily cap is used, yellow once it is
+# reached. NAME is the cap's daily count in the library.
+capped() {
+  _used="$(daily_count "$2")"
+  _style=""
+  [ "$_used" -lt "$3" ] || _style=yellow
+  entry 16 "$1" "$_used of $3 today" "" "$_style"
+}
+
 status() {
   banner
   box "MacPilot"
@@ -321,10 +332,8 @@ status() {
   else
     entry 16 "Agents" "● Running" "" green
   fi
-  _pings="$(daily_count pings)"
-  _style=""
-  [ "$_pings" -lt "${MACPILOT_PING_CAP:-5}" ] || _style=yellow
-  entry 16 "Notifications" "$_pings of ${MACPILOT_PING_CAP:-5} today" "" "$_style"
+  capped "Notifications" pings "${MACPILOT_PING_CAP:-5}"
+  capped "Model calls" runs "${MACPILOT_RUN_CAP:-20}"
   end_box
 
   box "Jobs" "macpilot run LABEL"
