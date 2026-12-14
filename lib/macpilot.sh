@@ -14,7 +14,8 @@ set -e
 # memory/ holds the two notes files every prompt starts with, and the two
 # CAP values are their size limits in characters (see Run agent).
 # inbox/, approved/ and done/ are the approval queue (see Propose).
-# requests/ holds text waiting for an agent (see Requests).
+# requests/ holds text waiting for an agent, and MACPILOT_REQUEST_TRIES is how
+# many runs may try one (see Requests).
 # ledger/ holds one notes file per agent, and MACPILOT_LEDGER_CAP is its size
 # limit (see Ledger).
 umask 077
@@ -30,6 +31,7 @@ MACPILOT_APPROVED="$MACPILOT_DIR/approved"
 MACPILOT_DONE="$MACPILOT_DIR/done"
 MACPILOT_LEDGER="$MACPILOT_DIR/ledger"
 MACPILOT_REQUESTS="$MACPILOT_DIR/requests"
+MACPILOT_REQUEST_TRIES=3
 MACPILOT_LEDGER_CAP=4000
 MACPILOT_MEMORY_CAP=2200
 MACPILOT_USER_CAP=1375
@@ -302,26 +304,52 @@ notify_daily() {
 # --- Requests ---
 # Hands a text from one agent's shell code to another agent, usually just
 # before start_agent. Each request is a file, requests/<label>/<time>-<random>.txt,
-# and waits there until that agent takes it, so a request that arrives while
-# the agent is already running is not lost.
+# and stays there until that agent has finished with it. So a request that
+# arrives while the agent is already running is not lost, and neither is one
+# whose run failed, timed out, was killed or was held by the daily cap.
 #
 # send_request LABEL files stdin as a request for that agent. LABEL must be a
-# label from config/schedule. take_request prints the oldest request for the
-# calling agent and removes it, or returns 1 when there is none. Requests
-# filed in the same second have no set order. The request is gone once taken:
-# a run that fails afterwards does not get it again.
+# label from config/schedule.
+#
+# take_request prints the calling agent's oldest request, or returns 1 when
+# there is none. Requests filed in the same second have no set order. The
+# request is then in hand, and take_request returns 1 until it is finished: a
+# script has one at a time, and a later one never overtakes one that failed.
+#
+# finish_request removes the request in hand. Call it only after the work is
+# done and saved, so a failed run gets the same request again. It does nothing
+# when none is in hand. An agent killed between saving its work and this call
+# does the work twice, which is the price of never losing a request.
 #
 # An agent that takes requests does so in a loop, until there is none. One can
-# still arrive between the last look and the end of the run, or find its
-# start refused, so give the agent a schedule line that looks now and then.
+# still arrive between the last look and the end of the run, find its start
+# refused, or be left by a failed run, so give the agent a schedule line that
+# looks now and then.
+#
+# Taking a request renames it to <time>-<random>.<tries>.<process id>.txt. The
+# one rename both takes and counts it, so two runs never take the same request
+# and a run killed at any moment leaves nothing to repair: a request whose
+# process is gone is simply waiting again. A process id can be used again by
+# another program, so the process must also be running this script.
+#
+# A request taken MACPILOT_REQUEST_TRIES times and never finished is set aside,
+# so it cannot hold up the ones behind it or use up the model calls: the next
+# take_request moves it to done/<time>-<label>-<name>.failed, logs that and
+# notifies once. Moving the file back to requests/<label>/ under a name that
+# ends in .txt, with no other dot in it, gives it a fresh start. A model call
+# that was held by the cap or could not be started is not the request's fault:
+# run_agent calls uncount_request, which takes the try back.
 #
 # The text is data from outside: never evaluate it, use it in a file name or
 # pass it to a shell. Only shell code can file a request: the sandbox keeps
 # requests/ read-only for the model, so a model cannot ask another agent for
-# anything. Log rotation deletes requests nobody took.
+# anything. Log rotation deletes requests nobody finished.
 #
 # Usage: printf '%s\n' "$text" | send_request LABEL
-#        while request="$(take_request)"; do ... done
+#        while request="$(take_request)"; do
+#          ... run_agent ... || exit 1
+#          finish_request
+#        done
 
 send_request() {
   mkdir -p "$MACPILOT_REQUESTS/$1" || return 1
@@ -331,14 +359,56 @@ send_request() {
 }
 
 take_request() {
+  for _request in "$MACPILOT_REQUESTS/$AGENT_NAME"/*."$$".txt; do
+    [ ! -e "$_request" ] || return 1
+  done
+
   for _request in "$MACPILOT_REQUESTS/$AGENT_NAME"/*.txt; do
-    # Renaming it first means two runs never take the same request
-    mv "$_request" "${_request%.txt}.taken" 2>/dev/null || continue
-    cat "${_request%.txt}.taken"
-    rm -f "${_request%.txt}.taken"
-    return 0
+    _name="${_request##*/}"
+    _tries="${_name#*.}"
+    _name="${_name%%.*}"
+    _owner="${_tries#*.}"
+    _owner="${_owner%.txt}"
+    _tries="${_tries%%.*}"
+    # Never taken: there are no numbers in its name
+    case "$_tries$_owner" in *[!0-9]*) _tries=0 _owner="" ;; esac
+
+    if [ -n "$_owner" ]; then
+      case "$(ps -ww -o command= -p "$_owner" 2>/dev/null)" in *"${0##*/}"*) continue ;; esac
+    fi
+
+    # When a rename fails, another run was faster
+    if [ "$_tries" -ge "$MACPILOT_REQUEST_TRIES" ]; then
+      _failed="$(date +%Y%m%d-%H%M%S)-$AGENT_NAME-$_name.failed"
+      mv "$_request" "$MACPILOT_DONE/$_failed" 2>/dev/null || continue
+      # Log rotation goes by date: count from today, however old the request is
+      touch "$MACPILOT_DONE/$_failed"
+      echo "[$(date '+%Y-%m-%d %H:%M:%S')] Gave up on a request after $_tries tries: done/$_failed" >> "$MACPILOT_LOGS/$AGENT_NAME.log"
+      # Standard output is the text of a request
+      notify "MacPilot: $AGENT_NAME" "Gave up on a request after $_tries tries. It is kept in done/$_failed." "high" >&2
+      continue
+    fi
+
+    _taken="$MACPILOT_REQUESTS/$AGENT_NAME/$_name.$((_tries + 1)).$$.txt"
+    mv "$_request" "$_taken" 2>/dev/null || continue
+    cat "$_taken"
+    return
   done
   return 1
+}
+
+finish_request() {
+  rm -f "$MACPILOT_REQUESTS/$AGENT_NAME"/*."$$".txt
+}
+
+uncount_request() {
+  for _request in "$MACPILOT_REQUESTS/$AGENT_NAME"/*."$$".txt; do
+    [ -e "$_request" ] || continue
+    _name="${_request%.*."$$".txt}"
+    _tries="${_request#"$_name".}"
+    _tries="${_tries%%.*}"
+    [ "$_tries" -eq 0 ] || mv "$_request" "$_name.$((_tries - 1)).$$.txt"
+  done
 }
 
 # --- Is scheduled ---
@@ -746,13 +816,15 @@ ollama_problem() {
 
 # --- Cannot run ---
 # Ends an agent whose model cannot be started: says why in its log, on stderr
-# and in a notification. For run_agent, before a call is counted.
+# and in a notification. For run_agent, before a call is counted. A request in
+# hand gets its try back (see Requests).
 #
 # Usage: cannot_run "reason"
 
 cannot_run() {
   echo "ERROR: $1" | tee -a "$MACPILOT_LOGS/$AGENT_NAME.log" >&2
   notify "MacPilot: $AGENT_NAME" "$1" "high"
+  uncount_request
   exit 1
 }
 
@@ -782,12 +854,12 @@ cannot_run() {
 # has not got, the STOP file) does not. At the cap, or with a cap that is not
 # a number, run_agent does not start the runner:
 # it writes a HELD line to the agent's log and to stderr, notifies once a day
-# for all agents together (see Notify daily) and returns 1. That ends a script
-# running under set -e, as a failed run does: add "|| ..." when the rest should
-# go on. A script that calls run_agent twice can have its first call run and
-# its second refused. The cap is read from the calling agent's environment:
-# config/.env for all agents, or a line in config/schedule for that job. 0
-# refuses every call.
+# for all agents together (see Notify daily), gives a request in hand its try
+# back (see Requests) and returns 1. That ends a script running under set -e,
+# as a failed run does: add "|| ..." when the rest should go on. A script that
+# calls run_agent twice can have its first call run and its second refused. The
+# cap is read from the calling agent's environment: config/.env for all agents,
+# or a line in config/schedule for that job. 0 refuses every call.
 #
 # The runner is a variable, so no vendor is required:
 #   MACPILOT_RUNNER  claude (default), acpx, opencode, ollama, or any other
@@ -1005,6 +1077,7 @@ $prompt"
   if ! [ "$(daily_count runs)" -lt "$_run_cap" ] || ! daily_add runs; then
     echo "[$(date '+%Y-%m-%d %H:%M:%S')] HELD: daily cap of $_run_cap model calls reached (MACPILOT_RUN_CAP). $AGENT_NAME did not call the model." | tee -a "$log_file" >&2
     notify_daily runs "MacPilot" "Daily cap of $_run_cap model calls reached. No agent calls the model again until tomorrow."
+    uncount_request
     return 1
   fi
 

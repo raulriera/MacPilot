@@ -11,15 +11,18 @@ flowchart TD
   rejected["Moved aside, reason logged"]
   agent["The agent is started and takes your question"]
   model["A sandboxed model answers"]
+  failed["Your question stays in line for the next run"]
   answer["Answer saved, and a notification sent to your phone"]
   phone --> cloud --> mac --> check
   check -- no --> rejected
   check -- yes --> agent --> model --> answer
+  model -- "the run failed" --> failed --> agent
 ```
 
 - **The secret key never reaches iCloud.** It lives in a file on the phone and in `config/.env` on the Mac.
 - **A file can only start an agent you put on a list**, and can only hand it a short text. The text is never run as a command.
 - **A file works once**, and only for 15 minutes after it was signed.
+- **A failed run does not lose your question.** The next run asks it again, up to three times, and then you are told ([how that works](requests.md)).
 - **It cannot approve a proposal.**
 
 ## What it does not protect against
