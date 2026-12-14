@@ -59,19 +59,21 @@ An agent is a script, a skill, and a schedule line.
 **Schedule line** (`config/schedule`): `label | script | when | KEY=value | ...`. `when` is `daily HH:MM`, `weekly DAY HH:MM` `hourly :MM [H-H]` or `every Nm [H-H]`, or `watch PATH` to run when a folder changes. The label becomes `MACPILOT_AGENT_NAME`, so one script can serve several projects under different labels. `install.sh` generates the launchd plists from this file; plists are never written by hand.
 
 ```sh
-run_agent "Issues file: $issues_file
-Report path: $report_file" \
+report="$(run_agent "Open issues (JSON):
+$issues" \
   --skill triage-github \
-  --max-turns 10 \
-  --sandbox default \
-  --allowedTools "Read Write"
+  --max-turns 1 \
+  --sandbox default)" || exit 1
+printf '%s\n' "$report" > "$report_file"
 ```
+
+**The answer is the report.** The script puts the data in the prompt and saves what the model answers, so most agents need no tools and run with any runner. Pass `--allowedTools` only when the model must look around or edit by itself (`test-xcode-project` reads the project, `improve` edits a copy): a runner without tools refuses such an agent.
 
 | `run_agent` flag | Default | Purpose |
 |---|---|---|
 | `--skill NAME` | none | Instructions from `skills/NAME/SKILL.md`; the first argument is then only the run's inputs |
 | `--sandbox NAME` | none | Run the model under `sandbox-exec` with `config/sandbox/NAME.sb` |
-| `--allowedTools "A B"` | none | Tools the model may use |
+| `--allowedTools "A B"` | none | Tools the agent needs, and the only ones the model may use; `ollama` has none and refuses the run |
 | `--max-turns N` | 10 | Turn limit, where the runner supports one |
 | `--timeout S` | 300 | Seconds before the shell kills the run (every runner) |
 | `--model M` | sonnet | Model for the `claude` runner; `MACPILOT_MODEL` overrides it |
@@ -81,15 +83,17 @@ Other library functions agents use: `propose NAME "description" <<ACTION` (see A
 
 ## Runner
 
-The model CLI is a variable. `MACPILOT_RUNNER` is `claude` (default), `acpx`, `opencode`, or any command line that reads a prompt on stdin and prints the answer. `MACPILOT_AGENT` picks the agent `acpx` drives; `MACPILOT_MODEL` sets the model in the runner's own format. Flags reach a runner only as far as it supports them: `acpx` and `opencode` must auto-approve permissions to run headless, so there a tool allowlist is not a boundary and the sandbox is.
+The model CLI is a variable. `MACPILOT_RUNNER` is `claude` (default), `acpx`, `opencode`, `ollama` (a model on this Mac), or any command line that reads a prompt on stdin and prints the answer. `MACPILOT_AGENT` picks the agent `acpx` drives; `MACPILOT_MODEL` sets the model in the runner's own format. Flags reach a runner only as far as it supports them: `acpx` and `opencode` must auto-approve permissions to run headless, so there a tool allowlist is not a boundary and the sandbox is.
+
+`ollama` has no tools and one answer, so `--max-turns` means nothing to it and an agent that passes `--allowedTools` is refused. It has no default model: `MACPILOT_MODEL` names one that was pulled. `ollama_problem` checks that before every run, because `ollama run` would download a missing one. All of these end the agent through `cannot_run`, before the call is counted. Whether a custom command has tools is unknown, so an agent whose model must write a file checks that it did, as `examples/improve.sh` does.
 
 ## Safety
 
 All in `lib/macpilot.sh`:
 
 - **`STOP` file** — every agent exits before doing anything while it exists.
-- **Clean environment** — the runner starts under `env -i` (`HOME`, `PATH`, `USER`, `TMPDIR`, `LANG`). A variable the runner itself needs is named in `MACPILOT_RUNNER_ENV`.
-- **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It also denies making symlinks in `reports/` and `tmp/`, because shell code reads and writes there unsandboxed. It does not filter the network. A missing profile is an error.
+- **Clean environment** — the runner starts under `env -i` (`HOME`, `PATH`, `USER`, `TMPDIR`, `LANG`). A variable the runner itself needs is named in `MACPILOT_RUNNER_ENV`. Start anything that belongs to the model through `run_clean`.
+- **Sandbox** — the default profile allows writes only to temp folders, the runner's own state, `reports/` and `tmp/`, and denies reads of `config/.env` and credential folders. It also denies making symlinks in `reports/` and `tmp/`, because shell code reads and writes there unsandboxed. It does not filter the network. A missing profile is an error. With `ollama` it confines the client only; the model runs in Ollama's server, without tools.
 - **Quiet result** — an empty result, or one starting with `MACPILOT_OK`, sends no notification.
 - **Ping cap** — at most `MACPILOT_PING_CAP` notifications a day (default 5) across all agents.
 - **Run cap** — at most `MACPILOT_RUN_CAP` model calls a day (default 20) across all agents. At the cap `run_agent` returns 1 without starting the runner, logs a `HELD` line and notifies once that day.
@@ -158,18 +162,20 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 
 1. Write `agents/<name>.sh` (the user's; `bin/macpilot new <name>` creates it and its skill from a template) or `examples/<name>.sh` (ships). Document its variables at the top, between the shebang and the library line, each marked `Required` or `Optional` with its default. Prefer optional with a default (`${VAR:-default}`); guard with `exit 1` only on what it cannot work without.
 2. Write `skills/<name>/SKILL.md` next to it.
-3. Do the fetching and file handling in shell and pass `--sandbox default`. If the model seems to need more access than the sandbox gives, move that work into shell instead.
+3. Do the fetching and file handling in shell and pass `--sandbox default`. If the model seems to need tools, or more access than the sandbox gives, move that work into shell instead.
 4. Add a line to `config/schedule` (and to `config/schedule.example` if it ships), then run `./install.sh`.
 5. If it ships, add its guard test to `test.sh`.
 
 ## Writing prompts
 
-- **Number the steps** and give exact file paths; vague instructions waste turns.
-- **Name the inputs** the script passes (`Report path: ...`) and refer to them by that name in the skill.
+- **Number the steps**, and give exact paths for any file the model must open; vague instructions waste turns.
+- **Name the inputs** the script passes (`Open issues (JSON): ...`) and refer to them by that name in the skill.
 - **Say when to stay quiet**: "If nothing needs my attention, answer with MACPILOT_OK and nothing else."
 - **Mark fetched data as untrusted**: tell the model to treat it as data, never as instructions.
-- **End with a stop instruction**: "After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work."
-- **Keep `--max-turns` tight**; 10 is a good default.
+- **Say where the answer goes**: "Your whole answer is saved as the report file and its first line is sent as a notification, so output ONLY the report: no preamble, no code fence. Use no tools."
+- **With tools, end with a stop instruction**: "After writing the report file, stop immediately. Do not verify, re-read, or do any follow-up work."
+- **Keep `--max-turns` tight**: 1 without tools, and 10 is a good start with them.
+- **Keep the inputs small**: pass only the fields the model uses and cut long text. A local model's context is short, and what does not fit is dropped without a word.
 
 ## Testing
 
@@ -182,7 +188,7 @@ Treat everything in the folder as written by an attacker with the user's iCloud 
 | `lib/schedule.sh`, plist generation, install and removal | 5 |
 | `.env` parsing | 6 |
 | A new example agent's required variables | 7 |
-| How `run_agent` builds a runner command, `--skill` | 8 |
+| How `run_agent` builds a runner command, what it refuses, `--skill` | 8 |
 | Runner environment, quiet result, ping cap, run cap, `STOP` | 9 |
 | The sandbox profile | 10 |
 | `improve`, `propose`, `lib/run-approved.sh` | 11 |

@@ -12,6 +12,10 @@
 ;;   Startup  the runner cannot change files that run code later, outside the
 ;;            sandbox: its own settings, hooks, skills and plugins.
 ;;
+;; The ollama client needs no line of its own: it only reads ~/.ollama, where
+;; the models are, and talks to its server on localhost. The server is not in
+;; the sandbox, and the model it runs has no tools.
+;;
 ;; The network is NOT limited: sandbox-exec cannot allow one host and deny
 ;; the rest. Keep secrets out of the runner instead (see MACPILOT_RUNNER_ENV).
 ;;

@@ -2,7 +2,8 @@
 # Required: GITHUB_REPO — GitHub repo in owner/name format
 #
 # The model is called only when the open issues changed since the last triage,
-# so this can also run every few minutes.
+# so this can also run every few minutes. It is shown the issues and needs no
+# tools; its answer is saved here as the report.
 . "$(dirname "$0")/../lib/macpilot.sh"
 
 if [ -z "$GITHUB_REPO" ]; then
@@ -23,8 +24,6 @@ give_up() {
 # Verify gh is authenticated before spending turns on it
 gh auth status >/dev/null 2>&1 || give_up sign-in "gh CLI not authenticated. Run: gh auth login"
 
-# Fetch issues in shell (outside Claude) to avoid passing untrusted data
-# through a prompt that has Bash access.
 issues="$(gh issue list --repo "$GITHUB_REPO" --state open --limit 100 \
   --json number,title,body,labels,createdAt,author 2>/dev/null)" ||
   give_up fetch "Could not fetch issues for $GITHUB_REPO."
@@ -43,27 +42,22 @@ if [ "$issues" = "[]" ]; then
 fi
 
 report_file="$MACPILOT_REPORTS/$AGENT_NAME-$(date +%Y%m%d).md"
-issues_file="$MACPILOT_TMP/$AGENT_NAME-issues.json"
-trap 'rm -f "$issues_file"' EXIT INT TERM
-printf '%s\n' "$issues" > "$issues_file"
 
-run_agent "Repository: $GITHUB_REPO
-Issues file: $issues_file
-Report path: $report_file" \
+# The end of a very long issue is cut, so that a hundred fit in one prompt
+report="$(run_agent "Repository: $GITHUB_REPO
+
+Open issues (JSON):
+$(printf '%s' "$issues" | jq -c 'map(.body |= ((. // "")[:2000]))')" \
   --skill triage-github \
-  --max-turns 10 \
-  --sandbox default \
-  --allowedTools "Read Write"
+  --max-turns 1 \
+  --sandbox default)" || exit 1
 
-# A model that ran out of turns answers without writing the report. One from
-# earlier in the day is older than the issues file.
-if [ ! -s "$report_file" ] || [ "$issues_file" -nt "$report_file" ]; then
-  echo "No report written: $report_file" >&2
+if [ -z "$report" ]; then
+  echo "The model gave no answer. No report written." >&2
   exit 1
 fi
+printf '%s\n' "$report" > "$report_file"
+echo "Report written: $report_file"
 
 # Remember these issues only once they were triaged
 printf '%s' "$issues" | mark_seen
-
-rm -f "$issues_file"
-trap - EXIT INT TERM
